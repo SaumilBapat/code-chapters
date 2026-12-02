@@ -7,9 +7,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_live_book import chapter, change_paragraph
+from test_live_book import Model, chapter, change_paragraph
 from test_map_workflow import TwoPartEvidence, architecture, map_approval, outline
-from live_book import Run, signed_edition, whole_guide_candidate
+from live_book import ALGORITHM, Run, signed_edition, whole_guide_candidate
 import live_editorial as editorial
 
 
@@ -135,6 +135,43 @@ class ExpositionModel:
 
 
 class ExpositionFlowTests(unittest.TestCase):
+    def test_a_retry_keeps_the_bounded_candidate_and_recent_distinct_checks(self):
+        responses = [
+            {"fail": "Keep the overview short.", "text": "A long overview."},
+            {"fail": "Use a short source window."},
+            {"fail": "Keep the overview short."},
+            {"fail": "Show a meaningful diagram.", "text": "示例" * 4000},
+            {"fail": "Use a known source ID."},
+            {"text": "A concise guide."},
+        ]
+
+        def validate(value):
+            if "fail" in value:
+                raise editorial.Rejected(value["fail"])
+            return value
+
+        for algorithm in (ALGORITHM, "live-book-v16"):
+            with (self.subTest(algorithm=algorithm), tempfile.TemporaryDirectory() as temp,
+                  patch("live_book.RepositoryEvidence", return_value=TwoPartEvidence())):
+                root = Path(temp)
+                model = Model(responses)
+                run = Run(root, root, model, 10)
+                run.folder.mkdir()
+                run.load()
+                run.book["algorithm"] = algorithm
+                self.assertEqual(run.draft("Write the overview.", {}, [], "Overview", validate, 1000), responses[-1])
+                self.assertEqual(model.requests[1]["correction"], responses[0]["fail"])
+                if algorithm == ALGORITHM:
+                    self.assertEqual(model.requests[1]["repairThisCandidate"], responses[0])
+                    self.assertNotIn("repairThisCandidate", model.requests[4])
+                    self.assertEqual(model.requests[4]["keepTheseChecksInMind"],
+                                     [responses[index]["fail"] for index in (3, 2, 1)])
+                    self.assertEqual(model.requests[5]["keepTheseChecksInMind"],
+                                     [responses[index]["fail"] for index in (4, 3, 2)])
+                else:
+                    self.assertTrue(all("repairThisCandidate" not in payload and "keepTheseChecksInMind" not in payload
+                                        for payload in model.requests))
+
     def test_a_source_valid_quick_start_is_returned_to_planning_before_chapter_writing(self):
         with tempfile.TemporaryDirectory() as temp, patch("live_book.RepositoryEvidence", return_value=TwoPartEvidence()):
             root = Path(temp)

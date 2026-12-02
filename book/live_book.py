@@ -606,22 +606,34 @@ class Run:
     def draft(self, purpose, payload, past, scope, accept, max_tokens, *, rounds=MAX_REQUESTS + 3):
         correction = ""
         rejected_json = None
+        rejected_candidate = None
+        recent_corrections = []
         for _ in range(rounds):
+            response = None
             try:
                 context = dict(payload, research=past, correction=correction,
                                remainingSourceRequests=MAX_REQUESTS - sum(len(batch) for batch in past))
                 if rejected_json is not None:
                     context["repairThisInvalidJson"] = rejected_json
+                if rejected_candidate is not None:
+                    context["repairThisCandidate"] = rejected_candidate
+                if recent_corrections:
+                    context["keepTheseChecksInMind"] = recent_corrections
                 response = self.ask(purpose, context, max_tokens=max_tokens)
                 if "requests" in response:
                     self.research(response["requests"], past, scope)
                     correction = ""
                     rejected_json = None
+                    rejected_candidate = None
                 else:
                     return accept(response)
             except (BadJson, editorial.Rejected, AttributeError, TypeError) as exc:
                 correction = str(exc)[:400]
                 rejected_json = exc.draft if isinstance(exc, BadJson) else None
+                if self.requires_exposition:
+                    recent_corrections = list(dict.fromkeys([correction, *recent_corrections]))[:3]
+                    rejected_candidate = (response if response and "requests" not in response
+                                          and len(encode(response)) <= 16_000 else None)
                 self.state["decisions"].append({"action": "correct-structure", "scope": scope, "reason": correction})
                 self.snapshot("Checking the draft", f'{scope} · repairing an incomplete document or unsupported reference')
         raise DraftRejected(f"Document could not pass the writing checks for {scope}")
