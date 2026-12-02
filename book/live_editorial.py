@@ -43,7 +43,9 @@ it, the task it helps with, and what work it hands off to something else. Read d
 for context, then read the implementation to confirm the important jobs and handoffs.
 Use find, neighbors, grep and read to move from a name or relationship to the real lines.
 Choose the few jobs needed to explain how someone gets a useful result, usually 3–6 for
-an application and one when that is enough. Start the route where the main request or input
+an application and one when that is enough. A file, helper, or external service does not
+need its own box. Explain dependencies at the boundary or with the job that uses them.
+Start the route where the main request or input
 arrives and end where its useful result is delivered. Keep internal helpers and secondary
 paths in the deeper explanation. Add a separate branch when it materially changes what
 the reader gets. Name each box in 2–4
@@ -205,7 +207,9 @@ the criterion does not need source evidence."""
 SIGNOFF_DRAFT_GUIDANCE = """Draft the chapter for an independent editorial sign-off. State the
 reader's question and give a useful answer early. The overview usually needs 150–350 prose
 words for purpose, scope, payoff, and the main route. A deeper chapter usually needs 200–700
-words when the mechanism warrants it. Follow the input through its important decisions or
+words when the mechanism warrants it. Use one to four sections. Each section needs a
+nonempty blocks list and usually at most six blocks. Give every block a purpose. A list
+or walkthrough can have at most nine entries. Follow the input through its important decisions or
 changes to the output, and explain how the result reaches its next caller or reader. Keep
 the overview focused on what each job does and how the reader goes deeper. Explain key
 diagnostics and alternate behavior in the chapter about the relevant job. Use as much prose
@@ -397,7 +401,7 @@ def architecture_map(value, evidence):
                             "evidenceIds": references(row)})
     result = {"purpose": string(value.get("purpose"), 650), "boundary": string(value.get("boundary"), 650),
               "boxes": boxes, "connections": connections}
-    if value.get("mainRoute") is not None:
+    if value.get("mainRoute") not in (None, []):
         route = [identifier(key) for key in items(value["mainRoute"], 2, len(boxes))]
         if len(set(route)) != len(route) or any(pair not in pairs for pair in zip(route, route[1:])):
             raise Rejected("The main route must follow existing handoffs in order without repeating boxes")

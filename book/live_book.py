@@ -748,7 +748,10 @@ class Run:
 
     def resolve_excerpt_windows(self, value, evidence):
         for section in editorial.items(value.get("sections"), 1, 8):
-            for block in editorial.items(section.get("blocks"), 1, 14):
+            blocks = section.get("blocks")
+            if not isinstance(blocks, list) or not 1 <= len(blocks) <= 14:
+                raise editorial.Rejected("Each section needs 1 to 14 blocks. Group related points or remove repeated blocks.")
+            for block in blocks:
                 if block.get("type") == "source":
                     windows = [block]
                 elif block.get("type") == "walkthrough":
@@ -1424,6 +1427,10 @@ class Run:
                     self.images(cover_only=True)
             if not self.architecture and not self.pilot and not self.state.get("initialLessonChecksDone"):
                 self.check_lesson(chapter, position, primer, "lessonRepairs")
+            if self.requires_signoff:
+                if position == 0:
+                    self.signoff_unit(None, primer)
+                self.signoff_unit(position, primer)
         if self.requires_signoff:
             return
         if not self.architecture and not self.state.get("initialLessonChecksDone"):
