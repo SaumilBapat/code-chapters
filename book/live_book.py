@@ -302,12 +302,12 @@ def architecture_evidence_ids(architecture):
     return list(dict.fromkeys(key for row in rows for key in row.get("evidenceIds", [])))
 
 
-def overview_diagram(architecture):
+def overview_diagram(architecture, *, include_branches=False):
     if len(architecture["boxes"]) < 2 or not architecture["connections"]:
         return None
     boxes = architecture["boxes"]
     connections = architecture["connections"]
-    if route := architecture.get("mainRoute"):
+    if not include_branches and (route := architecture.get("mainRoute")):
         boxes_by_id = {box["id"]: box for box in boxes}
         connections_by_pair = {(edge["from"], edge["to"]): edge for edge in connections}
         boxes = [boxes_by_id[key] for key in route]
@@ -853,7 +853,7 @@ class Run:
             raise editorial.Rejected("Remove visible citation placeholders and links. Keep evidence IDs in structured citation fields.")
         if position == 0:
             first = chapter["sections"][0]["blocks"]
-            diagram = overview_diagram(self.architecture)
+            diagram = overview_diagram(self.architecture, include_branches=self.requires_exposition)
             if first[0]["type"] != "paragraph" or (diagram is not None and first[1:2] != [diagram]):
                 raise editorial.Rejected("Keep the plain introduction and reviewed map at the top of the overview")
             if diagram and sum(block["type"] == "diagram" for section in chapter["sections"]
@@ -944,7 +944,7 @@ class Run:
                 raise editorial.Rejected("Use evidence IDs and source blocks instead of inline Markdown links")
             if position == 0 and self.architecture:
                 sections = editorial.items(value.get("sections"), 1, 8)
-                diagram = overview_diagram(self.architecture)
+                diagram = overview_diagram(self.architecture, include_branches=self.requires_exposition)
                 if diagram and self.requires_signoff:
                     for section in sections:
                         blocks = editorial.items(section.get("blocks"), 1, 14)
@@ -963,7 +963,8 @@ class Run:
                 self.resolve_excerpt_windows(value, evidence)
             result = editorial.chapter(value, evidence, chapter["depth"], bool(self.evidence))
             if self.architecture:
-                self.check_chapter_presentation(result, position)
+                visible = {**chapter, **result} if self.requires_exposition else result
+                self.check_chapter_presentation(visible, position)
             if len(encode(result)) > chapter_limit:
                 raise editorial.Rejected("This chapter exceeds its JSON size budget. Keep the key excerpts and shorten repeats.")
             return result

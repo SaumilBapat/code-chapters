@@ -94,6 +94,12 @@ class ArchitectureBookTests(unittest.TestCase):
         diagram = overview_diagram(verified)
         self.assertEqual([row["id"] for row in diagram["nodes"]], ["call", "format"])
         self.assertEqual(len(diagram["edges"]), 1)
+        exposition = overview_diagram(verified, include_branches=True)
+        self.assertEqual([row["id"] for row in exposition["nodes"]], ["call", "format", "log"])
+        self.assertEqual(exposition["edges"], [
+            {"from": "call", "to": "format", "label": "Call greet"},
+            {"from": "call", "to": "log", "label": "Request metadata"},
+        ])
         self.assertEqual(len(verified["boxes"]), 3)
         value["mainRoute"] = ["call", "format", "log"]
         with self.assertRaisesRegex(Rejected, "follow existing handoffs"):
