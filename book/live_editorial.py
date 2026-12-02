@@ -124,7 +124,8 @@ may fit in one chapter. Omit a chapter whose payoff is running a demo, changing 
 decoding an internal file without learning something important about the project. Use an
 illustration or a local example only when it serves a question. Do not make a quick-start path
 or one example determine chapter order. Keep premise and each research description under 500
-characters, titles under 110, and questions under 260. One research sentence per chapter is enough.
+characters, titles under 110, questions under 260, and summaries under 450. Use one short
+sentence per summary and research description.
 
 When revising a previous outline, address every supplied finding, including chapter selection and
 order. Keep chapter IDs when the same subject stays. If there is no architectureMap, use the
