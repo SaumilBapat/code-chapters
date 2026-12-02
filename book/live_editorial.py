@@ -268,7 +268,9 @@ passes, return {"findings":[],"checks":[{"criterion":"exact required name",
 "reason":"what that phrase establishes for this criterion",
 "evidenceId":"exact eligible source ID, required when marked"}]}.
 Supply exactly one check for every required criterion. Quote a meaningful contiguous
-phrase of at most 400 characters. Each reason must explain this passage and criterion.
+phrase of at most 400 characters. If eligibleProse is supplied, copy from one of those
+passages exactly, including its punctuation and capitalization. Each reason must explain
+this passage and criterion.
 For source-required checks, identify what the cited lines establish. Omit evidenceId when
 the criterion does not need source evidence."""
 
@@ -700,7 +702,7 @@ def signoff(value, required, passages, source_ids):
             raise Rejected("Approval needs exactly one check for each required criterion")
         passage = string(row.get("passage"), 400)
         if len(passage) < 12 or not any(passage in candidate for candidate in candidates):
-            raise Rejected("Each check must quote a meaningful exact phrase from one candidate passage")
+            raise Rejected(f"The {criterion} check needs a meaningful verbatim quote from one candidate passage")
         check = {"criterion": criterion, "passage": passage, "reason": string(row.get("reason"), 400)}
         key = row.get("evidenceId")
         if required[criterion] or key is not None:

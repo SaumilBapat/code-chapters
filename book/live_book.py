@@ -1518,6 +1518,8 @@ class Run:
                 continue
             past = unit.setdefault("research", [])
             passages = signoff_passages(candidate, chapter)
+            if self.requires_exposition:
+                context["eligibleProse"] = list(dict.fromkeys(passages))
 
             def validate(value):
                 cited = context_evidence([past], self.evidence)
