@@ -971,6 +971,10 @@ class Run:
         instructions = editorial.RESEARCH + "\n" + editorial.CHAPTER_FORMAT
         if self.requires_signoff:
             instructions += "\n" + editorial.SIGNOFF_DRAFT_GUIDANCE
+        if position == 0 and self.requires_exposition:
+            instructions += ("\nFor this overview, teach from plain prose and the system map. Attach"
+                             " evidenceIds to the explanations. Save displayed source excerpts and"
+                             " step-by-step walkthroughs for deeper chapters.")
         result = self.draft(instructions, payload, past, title, validate, 10500)
         illustration = result.pop("illustration")
         self.state["data"][key] = {"recap": result["recap"], "definitions": result["definitions"],
