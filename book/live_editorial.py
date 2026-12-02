@@ -211,7 +211,10 @@ the overview focused on what each job does and how the reader goes deeper. Expla
 diagnostics and alternate behavior in the chapter about the relevant job. Use as much prose
 as the idea needs. Keep the recap short and carry a useful question into the next chapter.
 Choose distinct, short code windows that directly teach each claim. Describe the relevant
-line and its consequence beside the excerpt. Use a visual only when seeing the relationships
+line and its consequence beside the excerpt. For a source block or a walkthrough step with
+evidenceId, choose startLine and endLine within that evidence range if it contains more
+than you want to show. Use at most 24 lines, usually 5–15. The host reads those exact lines.
+Use a visual only when seeing the relationships
 advances the explanation. Make the prose establish purpose, scope, payoff, responsibility,
 mechanism, source support, continuity, and the point of any visual that appears. Put citations
 in evidenceIds or source blocks. Do not put evidence IDs, bracketed citation placeholders, or

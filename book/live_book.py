@@ -746,6 +746,39 @@ class Run:
         if sum(len(text.split()) for text in proof_passages(chapter)) > word_limit:
             raise editorial.Rejected(f"Keep this chapter below {word_limit} words of teaching prose")
 
+    def resolve_excerpt_windows(self, value, evidence):
+        for section in editorial.items(value.get("sections"), 1, 8):
+            for block in editorial.items(section.get("blocks"), 1, 14):
+                if block.get("type") == "source":
+                    windows = [block]
+                elif block.get("type") == "walkthrough":
+                    windows = editorial.items(block.get("steps"), 2, 9)
+                else:
+                    continue
+                for window in windows:
+                    key = window.get("evidenceId")
+                    if key is None:
+                        continue
+                    if not isinstance(key, str) or key not in evidence:
+                        raise editorial.Rejected("Choose an excerpt from supplied source evidence")
+                    source = evidence[key]
+                    start = window.get("startLine", source["line"])
+                    end = window.get("endLine", source["endLine"])
+                    if (type(start) is not int or type(end) is not int or
+                            not source["line"] <= start <= end <= source["endLine"] or end - start >= 24):
+                        raise editorial.Rejected(
+                            f"Choose startLine and endLine for at most 24 lines within {key}, "
+                            f"{source['path']} lines {source['line']}–{source['endLine']}"
+                        )
+                    if start == source["line"] and end == source["endLine"]:
+                        continue
+                    anchor = self.repo.anchor(source["path"], start, end)
+                    if not anchor:
+                        raise editorial.Rejected("The selected source range could not be verified")
+                    self.register(anchor)
+                    window["evidenceId"] = anchor["id"]
+                    evidence[anchor["id"]] = anchor
+
     def write(self, chapter, position, primer, issues=None, edit_log="edits"):
         key, title = chapter["id"], chapter["title"]
         chapter["status"] = "revising" if chapter.get("sections") else "writing"
@@ -795,8 +828,10 @@ class Run:
                     if len(first) == 14:
                         raise editorial.Rejected("Leave room for the source-backed map after the overview's first paragraph")
                     first.insert(1, diagram)
-            result = editorial.chapter(value, context_evidence([payload, past], self.evidence),
-                                       chapter["depth"], bool(self.evidence))
+            evidence = context_evidence([payload, past], self.evidence)
+            if self.requires_signoff:
+                self.resolve_excerpt_windows(value, evidence)
+            result = editorial.chapter(value, evidence, chapter["depth"], bool(self.evidence))
             if self.architecture:
                 self.check_chapter_presentation(result, position)
             if len(encode(result)) > chapter_limit:
