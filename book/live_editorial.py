@@ -197,11 +197,13 @@ matter (usually 5–15 lines). Explain what to notice in each. Keep the recap be
 Available blocks (use the few that fit):
 - {"type":"paragraph","text":"...","evidenceIds":["exact supplied id if making a source claim"]}
 - {"type":"list","items":["..."],"evidenceIds":[...]}
-- {"type":"source","evidenceId":"exact supplied id","title":"...","explanation":"what these lines do"}
+- {"type":"source","evidenceId":"exact supplied id","startLine":10,"endLine":15,
+   "title":"...","explanation":"what these lines do"}
 - {"type":"diagram","title":"...","nodes":[{"id":"...","label":"..."}],
    "edges":[{"from":"node id","to":"node id","label":"..."}],"evidenceIds":[...]}
 - {"type":"walkthrough","title":"...","introduction":"concrete input, observed or illustrative",
-   "steps":[{"title":"...","explanation":"...","evidenceId":"exact supplied id if applicable"}],"outcome":"..."}
+   "steps":[{"title":"...","explanation":"...","evidenceId":"exact supplied id if applicable",
+   "startLine":10,"endLine":15}],"outcome":"..."}
 - {"type":"checkpoint","question":"reader predicts a different valid input","answer":"explain why"}
 Use at most eight distinct evidenceIds for any block. Attach a few exact citations to each
 small group of claims so the reader can see which part of the code supports it.
@@ -281,10 +283,11 @@ reaches the next piece. For a concept, explain what it helps the project do and 
 realizes it. Keep the overview focused on what each job does and why the jobs fit together.
 Explain a design choice or alternate behavior where it matters to the question. Keep the
 recap short and carry a useful question into the next chapter.
-Choose distinct, short code windows that directly teach each claim. Describe the relevant
-line and its consequence beside the excerpt. For a source block or a walkthrough step with
-evidenceId, choose startLine and endLine within that evidence range if it contains more
-than you want to show. Use at most 24 lines, usually 5–15. The host reads those exact lines.
+Prefer one or two distinct code excerpts for the main ideas. Cite other claims with
+evidenceIds on their prose. For a source block or a walkthrough step with an evidenceId,
+give both startLine and endLine. Choose actual line numbers within that evidence range.
+Use at most 24 lines per excerpt, usually 5–15. Explain what to notice beside each excerpt.
+The host reads those exact lines.
 Use a visual only when seeing the relationships
 advances the explanation. Make the prose establish purpose, scope, payoff, responsibility,
 mechanism, source support, continuity, and the point of any visual that appears. Put citations
