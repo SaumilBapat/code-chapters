@@ -13,13 +13,20 @@ OPENING_MARKUP = re.compile(
 )
 
 
-WRITER = """Teach a smart young reader who knows a little code and has never seen this project.
+WRITER = """Clarity and ease of understanding come first. Teach a smart young reader who
+knows a little code and has never seen this project. Use everyday language to explain
+the idea, then name the exact component or technical term. Answer the reader's question
+before explaining the mechanism. A reader should be able to say what goes in, what the
+code does, and what comes out without having to fill in a missing connection.
 First explain who needs it, the trouble it solves and what belongs inside the project.
 Give the reader a map of its main jobs and how they connect. Then zoom in. At each level
 explain the job first, what comes in, what decision or change happens and what leaves.
 Read the code that joins the pieces. Name what a design choice makes possible. Attribute
 intent to the authors only if they said it. Read terms aloud in your head and explain them
 in ordinary words where they first matter. Short paragraphs and short real excerpts help.
+Give each paragraph one job. When a sentence names several unfamiliar parts, break it
+into steps and say what each part hands to the next. Cut technical detail that does not
+help answer the chapter's question. Keep the detail that explains an important decision.
 Use an example only when it makes a specific idea easier to see. It can be different for
 each part. The architecture sets the chapter order. Put install commands and config lists
 in setup documentation. Teach the system whose source we have. Keep a source link near
@@ -110,7 +117,8 @@ pinned source in the chapters. The first chapter is an orientation to the whole 
 connections. Then zoom into the jobs on the verified map. Group closely related responsibilities
 when they share a reader question. Put a chapter first when other chapters need its explanation.
 Give each important box a deeper chapter unless the repo has just one box. Give each chapter
-a question its text can answer without requiring the reader to run anything. Examples are
+a question its text can answer without requiring the reader to run anything. Name each
+chapter for what the reader will understand, using project terms once explained. Examples are
 optional and scoped to the idea they clarify. Use the smallest outline that covers the system,
 not every file. A single small component may fit in one chapter. A cover can be omitted when
 a picture would not add understanding. Keep premise and each research description under
@@ -186,6 +194,10 @@ exact source with {"requests":[...]}. Check every name in requiredCriteria. The
 criteriaNeedingSource list only says which criteria also need evidenceId. All other
 criteria still require a check. A title,
 file name, citation label, or assertion that the prose is clear is insufficient evidence.
+Clarity is a condition of approval. Restate the main idea in ordinary words to yourself.
+If you cannot reconstruct the sequence from the candidate, identify the first missing or
+unclear connection. Flag sentences that pile up unexplained terms, a delayed answer to the
+chapter's question, and repetitions that bury the useful explanation.
 For an opening, look for a concrete person and task, what the project gives them, and a
 short, plain route through its main jobs. For a chapter, check how it connects to those
 jobs and teaches a decision or change, including what goes in and what comes out when
