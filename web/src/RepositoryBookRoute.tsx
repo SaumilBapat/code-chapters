@@ -2,7 +2,6 @@ import PublicationEngagement from './PublicationEngagement';
 import OpenSourceLinks from './OpenSourceLinks';
 import { useEffect, useState } from 'react';
 import { BrandMark, productName } from './Brand';
-import { chapterSlug } from './bookModel';
 import LiveBookApp from './LiveBookApp';
 import type { LiveBook } from './liveBookModel';
 import type { RepositorySummary } from './repositoryRouting';
@@ -59,11 +58,6 @@ export default function RepositoryBookRoute({repository, requestedChapter}: {rep
         const book = await fetchLiveBook(repository, controller.signal);
         if (stopped) return;
         if (book) {
-          if (requestedChapter) {
-            const chapter = book.chapters.find(candidate => chapterSlug(candidate.id) === requestedChapter);
-            const fragment = chapter ? '#chapter-' + encodeURIComponent(chapter.id) : '#contents';
-            history.replaceState(history.state, '', repository.canonicalBasePath + fragment);
-          }
           openedBook = true;
           setState({status: 'book', book});
           return;
@@ -95,7 +89,7 @@ export default function RepositoryBookRoute({repository, requestedChapter}: {rep
     };
   }, [repository, requestedChapter]);
 
-  if (state.status === 'book') return <LiveBookApp repository={repository} initialBook={state.book}/>;
+  if (state.status === 'book') return <LiveBookApp repository={repository} initialBook={state.book} requestedChapter={requestedChapter}/>;
   const copy = pendingCopy[state.status];
   return <div className="lb-app" data-testid="book-pending">
     <header className="lb-header">

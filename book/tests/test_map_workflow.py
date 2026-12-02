@@ -1,10 +1,11 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from test_live_book import Evidence, FIRST, SECOND, Model, change_paragraph, chapter, example
+from test_live_book import COVER, Evidence, FIRST, SECOND, Model, change_paragraph, chapter, example
 from live_book import MAX_ARCHITECTURE_REVIEW_PASSES, Run as CurrentRun, overview_diagram, signed_edition
 from live_editorial import Rejected, architecture_map
 
@@ -222,13 +223,17 @@ class SignoffModel(Model):
                                "introduction": [f"A caller receives a fixed message in revision {self.opening_edits}.",
                                                 "The function itself chooses the greeting."]})
         if payload.get("editStage") == "followup" and "findings" in payload:
+            public = json.loads(self.public_path.read_bytes())
+            assert public["chapters"][0]["status"] == "revising" and public["chapters"][0]["sections"]
+            assert "editionSignoff" not in public and "editorialReview" not in public
             self.chapter_edits += 1
             return json.dumps(change_paragraph("The caller receives the fixed string returned by the function."))
         if "Independently review this final candidate" not in user:
             return super().complete(system, user, max_tokens)
         public = json.loads(self.public_path.read_bytes())
-        assert public["status"] != "complete" and not public["introduction"]
-        assert all(row["status"] == "planned" and "sections" not in row for row in public["chapters"])
+        assert public["status"] == "running" and public["introduction"]
+        assert public["chapters"][0]["status"] == "available" and public["chapters"][0]["sections"]
+        assert "editionSignoff" not in public and "editorialReview" not in public
         candidate = payload["candidate"]
         is_opening = "introduction" in candidate
         self.reads.append((is_opening, bool(payload["correction"])))
@@ -248,7 +253,7 @@ class SignoffModel(Model):
 
 
 class EditionSignoffTests(unittest.TestCase):
-    def test_revises_then_checks_exact_candidate_and_keeps_intermediate_prose_private(self):
+    def test_revises_then_checks_exact_candidate_and_shows_saved_draft_as_it_evolves(self):
         with tempfile.TemporaryDirectory() as temp, patch("live_book.RepositoryEvidence", return_value=Evidence()):
             root = Path(temp)
             public = root / "owner/project".encode().hex() / "book.json"
@@ -258,7 +263,15 @@ class EditionSignoffTests(unittest.TestCase):
             self.assertEqual(run.book["resumeReason"], "work_slice")
             self.assertIn("visible citation placeholders", run.state["decisions"][-1]["reason"])
             self.assertIn("revision 1", run.book["introduction"][0])
-            self.assertEqual(json.loads(public.read_bytes())["introduction"], [])
+            draft = json.loads(public.read_bytes())
+            self.assertEqual(draft, run.book)
+            self.assertEqual(draft["status"], "paused")
+            self.assertEqual(draft["chapters"][0]["status"], "available")
+            run.state["brief"]["cover"] = COVER
+            run.images(cover_only=True)
+            cover = json.loads(public.read_bytes())["cover"]
+            self.assertEqual(cover["status"], "available")
+            self.assertTrue((run.folder / "assets" / Path(cover["src"]).name).is_file())
             resumed = CurrentRun(root, root, model, 15)
             self.assertEqual(resumed.execute(), 0)
             self.assertEqual(model.opening_edits, 1)
@@ -272,8 +285,11 @@ class EditionSignoffTests(unittest.TestCase):
             self.assertIn((False, True), model.reads)
             resumed.book["introduction"][0] = "This appeared after sign-off."
             self.assertFalse(signed_edition(resumed.book, resumed.state))
+            with self.assertRaisesRegex(ValueError, "without current sign-off"):
+                resumed.snapshot("Book ready", "Invalid changes", status="complete")
+            self.assertNotIn("This appeared after sign-off.", json.loads(public.read_bytes())["introduction"])
 
-    def test_persistent_findings_pause_without_a_public_draft_or_approval(self):
+    def test_persistent_findings_pause_with_a_visible_draft_and_no_approval(self):
         with (tempfile.TemporaryDirectory() as temp,
               patch("live_book.RepositoryEvidence", return_value=Evidence()),
               patch("live_book.MAX_SIGNOFF_REVISIONS", 1)):
@@ -284,8 +300,76 @@ class EditionSignoffTests(unittest.TestCase):
             self.assertEqual(run.execute(), 75)
             self.assertIn("after 1 revisions", run.book["activity"]["detail"])
             self.assertFalse(signed_edition(run.book, run.state))
-            self.assertEqual(json.loads(public.read_bytes())["introduction"], [])
+            draft = json.loads(public.read_bytes())
+            self.assertEqual(draft["introduction"], run.book["introduction"])
+            self.assertTrue(draft["chapters"][0]["sections"])
+            self.assertNotIn("editionSignoff", draft)
             self.assertEqual(run.state["signoff"]["units"]["opening"]["revisions"], 1)
+
+    def test_new_run_replaces_visible_edition_even_when_the_clock_does_not_advance(self):
+        fixed_time = "2026-12-02T01:00:00.000300+00:00"
+        with (tempfile.TemporaryDirectory() as temp,
+              patch("live_book.RepositoryEvidence", return_value=Evidence()),
+              patch("live_book.now", return_value=fixed_time)):
+            root = Path(temp)
+            public = root / "owner/project".encode().hex() / "book.json"
+            first = CurrentRun(root, root, SignoffModel(public), 30)
+            self.assertEqual(first.execute(), 0)
+            edition = json.loads(public.read_bytes())
+            replacement = CurrentRun(root, root, SignoffModel(public), 7, new_run=True)
+            self.assertEqual(replacement.execute(), 75)
+            draft = json.loads(public.read_bytes())
+            self.assertNotEqual(draft["runId"], edition["runId"])
+            self.assertEqual(draft["status"], "paused")
+            self.assertEqual(draft["introduction"], replacement.book["introduction"])
+            self.assertGreater(draft["revision"], edition["revision"])
+            self.assertGreaterEqual(datetime.fromisoformat(draft["updatedAt"]),
+                                    datetime.fromisoformat(edition["updatedAt"]) + timedelta(milliseconds=1))
+            self.assertNotIn("editionSignoff", draft)
+
+    def test_reopen_hides_prior_approval_and_recovers_after_worker_failure(self):
+        fixed_time = "2026-12-02T01:00:00.000300+00:00"
+        with (tempfile.TemporaryDirectory() as temp,
+              patch("live_book.RepositoryEvidence", return_value=Evidence()),
+              patch("live_book.now", return_value=fixed_time)):
+            root = Path(temp)
+            public = root / "owner/project".encode().hex() / "book.json"
+            model = SignoffModel(public)
+            first = CurrentRun(root, root, model, 30)
+            self.assertEqual(first.execute(), 0)
+            previous = json.loads(public.read_bytes())
+
+            pending = CurrentRun(root, root, model, 0, review_existing=True)
+            self.assertEqual(pending.execute(), 75)
+            draft = json.loads(public.read_bytes())
+            self.assertEqual(draft["runId"], previous["runId"])
+            self.assertEqual(draft["introduction"], previous["introduction"])
+            self.assertNotIn("editionSignoff", draft)
+            self.assertNotIn("editorialReview", draft)
+            self.assertEqual(pending.book["editionSignoff"], previous["editionSignoff"])
+            self.assertEqual(pending.book["editorialReview"], previous["editorialReview"])
+
+            # The book worker can advance the public cursor without changing the checkpoint.
+            failure_time = (datetime.fromisoformat(draft["updatedAt"]) + timedelta(minutes=1)).isoformat()
+            failed = {**draft, "status": "failed", "revision": draft["revision"] + 1, "updatedAt": failure_time}
+            public.write_text(json.dumps(failed))
+            resumed = CurrentRun(root, root, model, 10)
+            self.assertEqual(resumed.execute(), 0)
+            edition = json.loads(public.read_bytes())
+            self.assertEqual(edition, resumed.book)
+            self.assertEqual(edition["runId"], previous["runId"])
+            self.assertGreater(edition["revision"], failed["revision"])
+            self.assertGreater(edition["updatedAt"], failure_time)
+            self.assertTrue(signed_edition(edition, resumed.state))
+
+            failed["revision"] = edition["revision"] + 1
+            public.write_text(json.dumps(failed))
+            recovered = CurrentRun(root, root, model, 0)
+            self.assertEqual(recovered.execute(), 0)
+            republished = json.loads(public.read_bytes())
+            self.assertGreater(republished["revision"], failed["revision"])
+            self.assertEqual(republished["editionSignoff"], edition["editionSignoff"])
+            self.assertTrue(signed_edition(republished, recovered.state))
 
 
 if __name__ == "__main__":

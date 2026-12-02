@@ -1,7 +1,7 @@
 """Write and revise a repository book incrementally from an audited native snapshot."""
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
 import json
@@ -23,6 +23,7 @@ IMAGE_MODEL = "MiniMax-H3-Image"
 MAX_REQUESTS = 32
 MAX_ASSET_BYTES = 8 * 1024 * 1024
 PUBLIC_LIMIT = 8 * 1024 * 1024
+PUBLIC_CURSOR_FIELDS = ("runId", "revision", "updatedAt", "status")
 PRIVATE_LIMIT = 32 * 1024 * 1024
 BOOK_CHAPTER_BYTES = 7_500_000
 MAX_SINGLE_CHAPTER_BYTES = 200_000
@@ -336,25 +337,49 @@ class Run:
                 },
             }
         self.evidence = self.state.setdefault("evidence", {})
+        self.public_cursor = {}
+        if self.requires_signoff:
+            try:
+                with self.public_path.open("rb") as file:
+                    raw = file.read(PUBLIC_LIMIT + 1)
+                previous = json.loads(raw) if len(raw) <= PUBLIC_LIMIT else None
+            except (FileNotFoundError, UnicodeError, ValueError):
+                previous = None
+            if isinstance(previous, dict):
+                self.public_cursor = {key: previous.get(key) for key in PUBLIC_CURSOR_FIELDS}
+
+    def next_public_cursor(self):
+        revision = self.book["revision"]
+        updated = datetime.fromisoformat(now())
+        for previous in (self.book, self.public_cursor):
+            prior_revision = previous.get("revision")
+            if type(prior_revision) is int:
+                revision = max(revision, prior_revision)
+            try:
+                prior_time = datetime.fromisoformat(previous.get("updatedAt"))
+                if prior_time.tzinfo is not None:
+                    # The browser compares times at millisecond precision across run IDs.
+                    updated = max(updated, prior_time + timedelta(milliseconds=1))
+            except (TypeError, ValueError, OverflowError):
+                continue
+        return revision + 1, updated.isoformat()
 
     def snapshot(self, label, detail, *, status="running", resume_reason=None):
         self.book.pop("resumeReason", None)
         if resume_reason is not None:
             self.book["resumeReason"] = resume_reason
-        self.book["revision"] += 1
-        self.book.update(status=status, updatedAt=now())
+        revision, updated = (self.next_public_cursor() if self.requires_signoff else (self.book["revision"] + 1, now()))
+        self.book.update(revision=revision, status=status, updatedAt=updated)
         event = {"label": label, "detail": detail, "at": self.book["updatedAt"]}
         self.book["activity"] = event
         self.book["history"] = [event] + self.book["history"][:35]
-        visible = self.public_book()
-        public = encode(visible) + b"\n" if visible is not None else None
+        public = encode(self.public_book()) + b"\n"
         private = encode(self.state) + b"\n"
-        if (public is not None and len(public) > PUBLIC_LIMIT) or len(private) > PRIVATE_LIMIT:
+        if len(public) > PUBLIC_LIMIT or len(private) > PRIVATE_LIMIT:
             raise ValueError("Live book exceeds the document byte limit")
         # Checkpoint first; after interruption the next writer republishes the newer revision.
         atomic(self.checkpoint_path, private, mode=0o600)
-        if public is not None:
-            atomic(self.public_path, public)
+        atomic(self.public_path, public)
         print(f'{self.book["revision"]:03d} {status} {label} | {detail}', flush=True)
 
     def public_book(self):
@@ -364,23 +389,7 @@ class Run:
             if not signed_edition(self.book, self.state):
                 raise ValueError("A new edition cannot be published without current sign-off")
             return self.book
-        if self.public_path.is_file():
-            previous = json.loads(self.public_path.read_bytes())
-            same_source = all(previous.get(key) == self.book[key]
-                              for key in ("sourceRepository", "sourceCommit", "snapshotSha256"))
-            if previous.get("status") == "complete" and same_source:
-                if previous.get("runId") != self.book["runId"]:
-                    return None
-                if (previous.get("algorithm") == ALGORITHM
-                        and previous.get("editionSignoff", {}).get("sha256") == edition_digest(previous)):
-                    return None
-        hidden = ("subtitle", "cover", "editorialReview", "editionSignoff")
-        visible = {key: value for key, value in self.book.items() if key not in hidden}
-        visible.update(title=self.repo.meta["name"], introduction=[], chapters=[
-            {"id": row["id"], "title": row["title"], "depth": row["depth"], "status": "planned", "revision": 0}
-            for row in self.book["chapters"]
-        ])
-        return visible
+        return {key: value for key, value in self.book.items() if key not in ("editionSignoff", "editorialReview")}
 
     def progress_digest(self):
         work = {key: value for key, value in self.state.items() if key not in ("book", "decisions")}
@@ -1464,7 +1473,7 @@ class Run:
         if self.review_existing and not self.state.get("signoffRecheck"):
             self.state.pop("signoff", None)
             self.state["signoffRecheck"] = True
-            self.snapshot("Rechecking the signed edition", "The last approved guide stays available during review")
+            self.snapshot("Rechecking the signed edition", "The current draft is available while the opening and chapters are checked")
         if notes and notes not in seen:
             units = self.state.setdefault("signoff", {}).setdefault("units", {})
             for chapter in self.book["chapters"]:
@@ -1480,7 +1489,11 @@ class Run:
 
     def execute_signed(self, initial_progress):
         if self.book["status"] == "complete" and signed_edition(self.book, self.state):
-            atomic(self.public_path, encode(self.book) + b"\n")
+            if self.public_cursor and any(self.public_cursor[key] != self.book.get(key) for key in PUBLIC_CURSOR_FIELDS):
+                activity = self.book["activity"]
+                self.snapshot(activity["label"], activity["detail"], status="complete")
+            else:
+                atomic(self.public_path, encode(self.book) + b"\n")
             return 0
         self.snapshot("Indexing repository evidence", "Preparing the pinned source map")
         try:

@@ -34,9 +34,9 @@ The default direct provider integration is MiniMax; a configured authenticated t
 
 ### Editorial sign-off
 
-Draft prose stays in a private checkpoint. Readers can follow progress while the atlas stays available. A replacement on the same source snapshot keeps the published edition available during review.
+Readers can watch the book take shape as the writer saves draft chapters, revisions, and illustrations. Chapters stay readable during revision, and the page shows whether the book is a draft, paused, or complete. The writer stores its research and review receipts in a private checkpoint.
 
-A separate editorial pass checks the opening and each chapter. Approval requires a quote from the current draft for each criterion, plus a pinned excerpt for checks that require source evidence. Findings send the affected text back for targeted revision. A change to the text or its reading context triggers another review. The worker revalidates the book's excerpts against the pinned snapshot before making the approved edition available.
+A separate editorial pass checks the opening and each chapter. Approval requires a quote from the current draft for each criterion, plus a pinned excerpt for checks that require source evidence. Findings send the affected text back for targeted revision. A change to the text or its reading context triggers another review. The worker revalidates the book's excerpts against the pinned snapshot before marking the edition complete.
 
 The worker saves review and repair progress between work slices. If it reaches the repair limit with open findings, it pauses with the draft saved. Provider failures use the worker's retry policy.
 

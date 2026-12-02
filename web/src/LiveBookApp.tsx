@@ -1,6 +1,7 @@
 import OpenSourceLinks from './OpenSourceLinks';
 import { useEffect, useState } from 'react';
 import { Diagram, RichText } from './BookComponents';
+import { chapterSlug } from './bookModel';
 import { BrandMark, productName } from './Brand';
 import type { LiveBook, LiveBookBlock, LiveBookSource, LiveChapter, LiveImage, ReaderReviewStatus } from './liveBookModel';
 import type { RepositorySummary } from './repositoryRouting';
@@ -8,7 +9,7 @@ import { useLiveBook } from './useLiveBook';
 import PublicationEngagement from './PublicationEngagement';
 import './liveBook.css';
 
-const bookStatus: Record<LiveBook['status'], string> = {running: 'In progress', paused: 'Paused', complete: 'Complete', failed: 'Interrupted'};
+const bookStatus: Record<LiveBook['status'], string> = {running: 'Live draft', paused: 'Draft paused', complete: 'Complete', failed: 'Interrupted'};
 const chapterStatus: Record<LiveChapter['status'], string> = {planned: 'Planned', writing: 'Writing', available: 'Ready', revising: 'Revising'};
 const reviewLabels: Record<ReaderReviewStatus, string> = {checking: 'Reader check in progress', checked: 'Reader check passed', needs_review: 'Needs review'};
 
@@ -25,16 +26,26 @@ function displayTime(iso: string) {
 function chapterAnchor(id: string) {return 'chapter-' + id;}
 function readable(chapter: LiveChapter) {return !!chapter.sections?.some(section => section.blocks.length > 0);}
 
-export default function LiveBookApp({repository, initialBook}: {repository: RepositorySummary; initialBook: LiveBook}) {
+export default function LiveBookApp({repository, initialBook, requestedChapter = ''}: {
+  repository: RepositorySummary; initialBook: LiveBook; requestedChapter?: string;
+}) {
   const {book, connection, retry} = useLiveBook(repository, initialBook);
   const base = repository.canonicalBasePath;
   const ready = book.chapters.filter(readable).length;
+  const draft = book.status !== 'complete';
   const editorialIssues = new Set(book.editorialReview?.remainingIssues?.filter(issue => issue.count > 0).map(issue => issue.chapterId));
   const openReviews = book.chapters.filter(chapter => chapterReview(chapter, editorialIssues.has(chapter.id)) === 'needs_review').length;
   const reviewOpen = book.status === 'complete' && openReviews > 0;
   const [restoredAnchor, setRestoredAnchor] = useState(false);
   useEffect(() => {
-    if (restoredAnchor || !location.hash) return;
+    if (restoredAnchor) return;
+    if (requestedChapter) {
+      const chapter = book.chapters.find(candidate => chapterSlug(candidate.id) === requestedChapter);
+      if (!chapter && book.status !== 'complete') return;
+      const fragment = chapter ? '#' + encodeURIComponent(chapterAnchor(chapter.id)) : '#contents';
+      if (location.pathname !== base || location.hash !== fragment) history.replaceState(history.state, '', base + fragment);
+    }
+    if (!location.hash) return;
     let id: string;
     try {id = decodeURIComponent(location.hash.slice(1));} catch {return;}
     const target = document.getElementById(id);
@@ -42,7 +53,7 @@ export default function LiveBookApp({repository, initialBook}: {repository: Repo
       target.scrollIntoView({block: 'start'});
       setRestoredAnchor(true);
     }
-  }, [book, restoredAnchor]);
+  }, [base, book, requestedChapter, restoredAnchor]);
 
   return <div className="lb-app" data-testid="live-book">
     <header className="lb-header">
@@ -62,7 +73,7 @@ export default function LiveBookApp({repository, initialBook}: {repository: Repo
             </div>
           </div>
           <div className="lb-progress-meta">
-            {book.chapters.length > 0 && <a href="#contents">{ready} of {book.chapters.length} chapters available</a>}
+            {book.chapters.length > 0 && <a href="#contents">{ready} of {book.chapters.length} chapters available{draft && ' to preview'}</a>}
             <time dateTime={book.updatedAt} title={book.updatedAt}>Updated {displayTime(book.updatedAt)}</time>
           </div>
         </section>
@@ -77,7 +88,7 @@ export default function LiveBookApp({repository, initialBook}: {repository: Repo
         </section>
         <div className="lb-reading-layout">
           <aside className="lb-sidebar">
-            <Contents chapters={book.chapters} editorialIssues={editorialIssues}/>
+            <Contents chapters={book.chapters} editorialIssues={editorialIssues} draft={draft}/>
             {!!book.history?.length && <details className="lb-history">
               <summary>Recent activity</summary>
               <ol>{book.history.slice(0, 6).map((event, index) => <li key={event.at + ':' + index}>
@@ -88,7 +99,7 @@ export default function LiveBookApp({repository, initialBook}: {repository: Repo
           </aside>
           <div className="lb-reading" data-testid="live-book-revision" data-revision={book.revision}>
             {ready > 0 ? book.chapters.map((chapter, index) => readable(chapter) &&
-              <Chapter chapter={chapter} review={chapterReview(chapter, editorialIssues.has(chapter.id))} number={index + 1} repo={repository} commit={book.sourceCommit ?? repository.sourceCommit} revision={book.revision} key={chapter.id}/>) :
+              <Chapter chapter={chapter} review={chapterReview(chapter, editorialIssues.has(chapter.id))} number={index + 1} repo={repository} commit={book.sourceCommit ?? repository.sourceCommit} revision={book.revision} draft={draft} key={chapter.id}/>) :
               <section className="lb-empty"><h2>Chapters will appear here</h2><p>Watch the contents to see what’s planned. You can read each chapter as soon as its draft is ready.</p></section>}
           </div>
         </div>
@@ -100,7 +111,7 @@ export default function LiveBookApp({repository, initialBook}: {repository: Repo
   </div>;
 }
 
-function Contents({chapters, editorialIssues}: {chapters: LiveChapter[]; editorialIssues: Set<string>}) {
+function Contents({chapters, editorialIssues, draft}: {chapters: LiveChapter[]; editorialIssues: Set<string>; draft: boolean}) {
   return <nav className="lb-contents" id="contents" aria-label="Book contents" data-testid="live-book-contents">
     <h2>Contents</h2>
     {chapters.length > 0 ? <ol>{chapters.map((chapter, index) => {
@@ -108,19 +119,20 @@ function Contents({chapters, editorialIssues}: {chapters: LiveChapter[]; editori
       return <li className="lb-contents-item" key={chapter.id}>
         <span className="lb-index" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
         <div>{readable(chapter) ? <a href={'#' + encodeURIComponent(chapterAnchor(chapter.id))}><RichText text={chapter.title}/></a> : <span><RichText text={chapter.title}/></span>}
-          <small className={'lb-chapter-state is-' + (review ?? chapter.status)}>{review ? reviewLabels[review] : chapterStatus[chapter.status]}</small>
+          <small className={'lb-chapter-state is-' + (review ?? chapter.status)}>{review ? reviewLabels[review] : draft && chapter.status === 'available' ? 'Draft' : chapterStatus[chapter.status]}</small>
         </div>
       </li>;
     })}</ol> : <p>The outline is taking shape.</p>}
   </nav>;
 }
 
-function Chapter({chapter, review, number, repo, commit, revision}: {chapter: LiveChapter; review?: ReaderReviewStatus; number: number;
-  repo: RepositorySummary; commit: string; revision: number}) {
+function Chapter({chapter, review, number, repo, commit, revision, draft}: {chapter: LiveChapter; review?: ReaderReviewStatus; number: number;
+  repo: RepositorySummary; commit: string; revision: number; draft: boolean}) {
   const reviewIssues = chapter.readerReview?.issues;
+  const status = chapter.status === 'available' ? (draft ? 'Draft' : '') : chapterStatus[chapter.status];
   return <article className="lb-chapter bk-app" id={chapterAnchor(chapter.id)}>
     <header>
-      <span className="bk-label">Chapter {number}{chapter.status !== 'available' && ` · ${chapterStatus[chapter.status]}`}{(chapter.revision ?? 0) > 1 && ` · Revision ${chapter.revision}`}</span>
+      <span className="bk-label">Chapter {number}{status && ` · ${status}`}{(chapter.revision ?? 0) > 1 && ` · Revision ${chapter.revision}`}</span>
       {review && <span className={'lb-chapter-review is-' + review} data-testid="live-book-chapter-review">{reviewLabels[review]}</span>}
       <h2><RichText text={chapter.title}/></h2>
       {chapter.opener && <p><RichText text={chapter.opener}/></p>}

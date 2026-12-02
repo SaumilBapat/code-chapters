@@ -47,8 +47,9 @@ export function useLiveBook(repository: RepositorySummary, initialBook: LiveBook
         }
         setConnection('connected');
         setBook(previous => {
-          if (Date.parse(next.updatedAt) > Date.parse(previous.updatedAt)) return next;
-          return next.runId === previous.runId && next.revision > previous.revision ? next : previous;
+          if (next.runId === previous.runId) return next.revision > previous.revision ? next : previous;
+          const difference = Date.parse(next.updatedAt) - Date.parse(previous.updatedAt);
+          return difference > 0 || (difference === 0 && next.revision > previous.revision) ? next : previous;
         });
         delay = next.status === 'running' ? 4000 : 25000;
       } catch {
