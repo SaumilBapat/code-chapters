@@ -26,7 +26,7 @@ class Run(ArchitectureRun):
 
     def load(self):
         super().load()
-        if self.book.get("algorithm") == "live-book-v16":
+        if self.requires_signoff:
             self.book["algorithm"] = "live-book-v14"
 
     def map_architecture(self, primer):

@@ -20,12 +20,21 @@ class TwoPartEvidence(Evidence):
 
 
 class Run(CurrentRun):
-    """Keep the v15 map and resume protocol covered alongside the new publication gate."""
+    """Keep the v15 map and resume protocol covered."""
 
     def load(self):
         super().load()
         if self.requires_signoff:
             self.book["algorithm"] = "live-book-v15"
+
+
+class SignedV16Run(CurrentRun):
+    """Exercise existing signed checkpoints without the v17 exposition gates."""
+
+    def load(self):
+        super().load()
+        if self.requires_exposition:
+            self.book["algorithm"] = "live-book-v16"
 
 
 def architecture():
@@ -258,7 +267,7 @@ class EditionSignoffTests(unittest.TestCase):
             root = Path(temp)
             public = root / "owner/project".encode().hex() / "book.json"
             model = SignoffModel(public)
-            run = CurrentRun(root, root, model, 7)
+            run = SignedV16Run(root, root, model, 7)
             self.assertEqual(run.execute(), 75)
             self.assertEqual(run.book["resumeReason"], "work_slice")
             self.assertIn("visible citation placeholders", run.state["decisions"][-1]["reason"])
@@ -272,7 +281,7 @@ class EditionSignoffTests(unittest.TestCase):
             cover = json.loads(public.read_bytes())["cover"]
             self.assertEqual(cover["status"], "available")
             self.assertTrue((run.folder / "assets" / Path(cover["src"]).name).is_file())
-            resumed = CurrentRun(root, root, model, 15)
+            resumed = SignedV16Run(root, root, model, 15)
             self.assertEqual(resumed.execute(), 0)
             self.assertEqual(model.opening_edits, 1)
             self.assertEqual(model.chapter_edits, 1)
@@ -296,7 +305,7 @@ class EditionSignoffTests(unittest.TestCase):
             root = Path(temp)
             public = root / "owner/project".encode().hex() / "book.json"
             model = SignoffModel(public, reject_every_opening=True)
-            run = CurrentRun(root, root, model, 15)
+            run = SignedV16Run(root, root, model, 15)
             self.assertEqual(run.execute(), 75)
             self.assertIn("after 1 revisions", run.book["activity"]["detail"])
             self.assertFalse(signed_edition(run.book, run.state))
@@ -313,10 +322,10 @@ class EditionSignoffTests(unittest.TestCase):
               patch("live_book.now", return_value=fixed_time)):
             root = Path(temp)
             public = root / "owner/project".encode().hex() / "book.json"
-            first = CurrentRun(root, root, SignoffModel(public), 30)
+            first = SignedV16Run(root, root, SignoffModel(public), 30)
             self.assertEqual(first.execute(), 0)
             edition = json.loads(public.read_bytes())
-            replacement = CurrentRun(root, root, SignoffModel(public), 7, new_run=True)
+            replacement = SignedV16Run(root, root, SignoffModel(public), 7, new_run=True)
             self.assertEqual(replacement.execute(), 75)
             draft = json.loads(public.read_bytes())
             self.assertNotEqual(draft["runId"], edition["runId"])
@@ -335,11 +344,11 @@ class EditionSignoffTests(unittest.TestCase):
             root = Path(temp)
             public = root / "owner/project".encode().hex() / "book.json"
             model = SignoffModel(public)
-            first = CurrentRun(root, root, model, 30)
+            first = SignedV16Run(root, root, model, 30)
             self.assertEqual(first.execute(), 0)
             previous = json.loads(public.read_bytes())
 
-            pending = CurrentRun(root, root, model, 0, review_existing=True)
+            pending = SignedV16Run(root, root, model, 0, review_existing=True)
             self.assertEqual(pending.execute(), 75)
             draft = json.loads(public.read_bytes())
             self.assertEqual(draft["runId"], previous["runId"])
@@ -353,7 +362,7 @@ class EditionSignoffTests(unittest.TestCase):
             failure_time = (datetime.fromisoformat(draft["updatedAt"]) + timedelta(minutes=1)).isoformat()
             failed = {**draft, "status": "failed", "revision": draft["revision"] + 1, "updatedAt": failure_time}
             public.write_text(json.dumps(failed))
-            resumed = CurrentRun(root, root, model, 10)
+            resumed = SignedV16Run(root, root, model, 10)
             self.assertEqual(resumed.execute(), 0)
             edition = json.loads(public.read_bytes())
             self.assertEqual(edition, resumed.book)
@@ -364,7 +373,7 @@ class EditionSignoffTests(unittest.TestCase):
 
             failed["revision"] = edition["revision"] + 1
             public.write_text(json.dumps(failed))
-            recovered = CurrentRun(root, root, model, 0)
+            recovered = SignedV16Run(root, root, model, 0)
             self.assertEqual(recovered.execute(), 0)
             republished = json.loads(public.read_bytes())
             self.assertGreater(republished["revision"], failed["revision"])

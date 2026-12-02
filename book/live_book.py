@@ -16,7 +16,8 @@ from live_provider import MiniMax, ProviderError
 from repository_evidence import RepositoryEvidence
 
 
-ALGORITHM = "live-book-v16"
+ALGORITHM = "live-book-v17"
+SIGNED_ALGORITHMS = frozenset({ALGORITHM, "live-book-v16"})
 LEGACY_REVIEW_ALGORITHM = "live-book-v15"
 TEXT_MODEL = "MiniMax-M3.1-Flash"
 IMAGE_MODEL = "MiniMax-H3-Image"
@@ -30,6 +31,9 @@ MAX_SINGLE_CHAPTER_BYTES = 200_000
 MAX_ARCHITECTURE_REVIEW_PASSES = 4
 MAX_SIGNOFF_MAP_REVISIONS = 8
 MAX_SIGNOFF_REVISIONS = 6
+MAX_OUTLINE_REPLANS = 4
+MAX_GUIDE_REVIEWS = 6
+WHOLE_GUIDE_TEXT_BUDGET = 300_000
 MAX_CHAPTER_REPAIR_PASSES = 30
 READER_CITATION_NOTE = "The automated reader and judge could not identify a passage supporting the reader's answer."
 
@@ -103,6 +107,23 @@ def edition_digest(book):
     return content_hash([identity, opening_content(book), [chapter_content(row) for row in book["chapters"]]])
 
 
+def outline_digest(brief, architecture):
+    # Opening prose is reviewed on its own and again as part of the whole guide.
+    return content_hash([[brief[key] for key in ("premise", "glossary", "chapters")], architecture])
+
+
+def has_exposition_approval(unit, digest, chapters, *, outline=False):
+    approval = unit.get("approval", {})
+    if unit.get("pending") or approval.get("sha256") != digest:
+        return False
+    try:
+        editorial.exposition_review({"decision": "approve", "findings": [], "checks": approval.get("checks")},
+                                    [chapter["id"] for chapter in chapters], outline=outline)
+    except editorial.Rejected:
+        return False
+    return True
+
+
 def reader_journey(book, brief, architecture, position):
     chapters = book["chapters"]
     journey = {"chapterNumber": position + 1, "chapterCount": len(chapters)}
@@ -158,6 +179,14 @@ def signed_edition(book, state):
     if (not chapters or approval.get("sha256") != edition_digest(book)
             or approval.get("chaptersChecked") != len(chapters)):
         return False
+    if book.get("algorithm") == ALGORITHM:
+        reviews_of_whole = state.get("exposition", {})
+        if not has_exposition_approval(reviews_of_whole.get("outline", {}),
+                                       outline_digest(state["brief"], state["architectureMap"]),
+                                       chapters, outline=True):
+            return False
+        if not has_exposition_approval(reviews_of_whole.get("guide", {}), edition_digest(book), chapters):
+            return False
     for position in [None, *range(len(chapters))]:
         chapter = chapters[position] if position is not None else None
         key = "chapter:" + chapter["id"] if chapter is not None else "opening"
@@ -223,6 +252,30 @@ def review_chapters(chapters):
             compact(source)
         result.append(compact({key: chapter[key] for key in ("id", "title", "question", "depth", "sections")}))
     return result, sources
+
+
+def whole_guide_candidate(book):
+    chapters, _ = review_chapters(book["chapters"])
+    for chapter, original in zip(chapters, book["chapters"]):
+        chapter.update(summary=original["summary"], recap=original["recap"])
+    if len(encode(chapters)) > WHOLE_GUIDE_TEXT_BUDGET:
+        # Individual sign-off still reviews every passage. The whole-book pass needs
+        # the topics, transitions, and representative teaching text from every section.
+        def excerpt(text, limit):
+            return text.encode()[:limit].decode(errors="ignore")
+
+        for chapter in chapters:
+            for field, limit in (("title", 180), ("question", 260), ("summary", 260), ("recap", 300)):
+                chapter[field] = excerpt(chapter[field], limit)
+            chapter["sections"] = [
+                {"title": excerpt(section["title"], 160), "teachingSample": [
+                    excerpt(text, 140) for text in list(proof_passages(section))[:2]
+                ]} for section in chapter["sections"]
+            ]
+        scope = "Each section is represented by its heading and a prose sample."
+    else:
+        scope = "Full chapter prose with source excerpts omitted."
+    return {**opening_content(book), "chapters": chapters, "readingScope": scope}
 
 
 def lesson_passages(value):
@@ -313,6 +366,10 @@ class Run:
 
     @property
     def requires_signoff(self):
+        return self.book.get("algorithm") in SIGNED_ALGORITHMS
+
+    @property
+    def requires_exposition(self):
         return self.book.get("algorithm") == ALGORITHM
 
     def load(self):
@@ -650,12 +707,35 @@ class Run:
             "architectureSources": [self.register(self.evidence[key]) for key in keys],
         }
 
-    def plan(self, primer):
-        self.snapshot("Planning the book", "Organizing the overview and deeper chapters around the code")
+    def plan(self, primer, *, revision=None):
         payload = {"repositoryMap": primer, **self.architecture_context()}
+        past = self.state["planResearch"]
+        if revision is None:
+            self.snapshot("Planning the book", "Organizing the overview and deeper chapters around the code")
+        else:
+            payload.update(priorOutline=self.state["brief"], priorFindings=revision["pending"]["findings"],
+                           earlierOutlineResearch=recent_research(past))
+            past = revision.setdefault("planResearch", [])
+            self.snapshot("Replanning the book", "Revising the reading order and chapter questions")
+
+        def validate(value):
+            brief = editorial.outline(value, self.architecture)
+            if revision is not None and brief == self.state["brief"]:
+                raise editorial.Rejected("Revise the previous outline to address the specific findings")
+            return brief
+
         brief = self.draft(editorial.RESEARCH + "\n" + editorial.PLAN_FORMAT, payload,
-                           self.state["planResearch"], "Book outline",
-                           lambda value: editorial.outline(value, self.architecture), 24000)
+                           past, "Book outline", validate, 24000)
+        if revision is not None:
+            revision["replans"] = revision.get("replans", 0) + 1
+            revision["priorFindings"] = revision.pop("pending")["findings"]
+            revision.pop("planResearch", None)
+            self.state.update(planResearch=past, chapterResearch={}, data={}, artDone=[])
+            for key in ("signoff", "signoffEdits", "guideEdits", "illustrations"):
+                self.state.pop(key, None)
+            self.state["exposition"].pop("guide", None)
+            for key in ("cover", "editorialReview", "editionSignoff"):
+                self.book.pop(key, None)
         self.state["brief"] = brief
         for key in ("title", "subtitle", "introduction"):
             self.book[key] = brief[key]
@@ -667,6 +747,35 @@ class Run:
         if brief["cover"]:
             self.book["cover"] = self.image_status(brief["cover"], "planned")
         self.snapshot("Outline ready", f'{len(self.book["chapters"])} planned chapters and an opening are available')
+
+    def review_outline(self, primer):
+        unit = self.state.setdefault("exposition", {}).setdefault("outline", {})
+        replanned = False
+        while True:
+            if unit.get("pending"):
+                if unit.get("replans", 0) >= MAX_OUTLINE_REPLANS:
+                    raise DraftRejected("The editorial review still has unresolved outline findings")
+                self.plan(primer, revision=unit)
+                replanned = True
+            brief = self.state["brief"]
+            digest = outline_digest(brief, self.architecture)
+            if has_exposition_approval(unit, digest, brief["chapters"], outline=True):
+                return replanned
+            unit.pop("approval", None)
+            payload = {"candidate": brief, "priorFindings": unit.get("priorFindings", []),
+                       **self.architecture_context()}
+            self.snapshot("Reviewing the book outline", "Checking purpose, chapter questions, and reading order")
+            result = self.draft(editorial.RESEARCH + "\n" + editorial.OUTLINE_REVIEW_FORMAT, payload,
+                                unit.setdefault("research", []), "Whole outline review",
+                                lambda value: editorial.exposition_review(
+                                    value, [chapter["id"] for chapter in brief["chapters"]], outline=True), 6500)
+            unit.pop("research", None)
+            if result["decision"] == "approve":
+                unit["approval"] = {"sha256": digest, "checks": result["checks"]}
+                self.snapshot("Outline approved", "The chapter questions build understanding of the system")
+                return replanned
+            unit["pending"] = result
+            self.snapshot("Outline changes requested", "The editor returned the chapter plan to the writer")
 
     def reader_journey(self, position):
         """Give each writing pass its place in the book and neighboring reader questions."""
@@ -1403,13 +1512,91 @@ class Run:
             self.snapshot("Editorial sign-off recorded", label)
             return True
 
-    def approve_edition(self, primer):
+    def apply_guide_findings(self, unit, primer):
+        pending = unit["pending"]
+        findings = pending["findings"]
+        if pending["decision"] == "replan":
+            outline = self.state["exposition"]["outline"]
+            outline.pop("approval", None)
+            outline["pending"] = pending
+            unit.pop("pending")
+            self.snapshot("Guide returned to outline", "Reconsidering the chapter questions and reading order")
+            return
+        targets = {}
+        for finding in findings:
+            targets.setdefault(finding["chapterId"], []).append(finding["issue"])
+        positions = {chapter["id"]: index for index, chapter in enumerate(self.book["chapters"])}
+        positions[None] = None
+        for chapter_id, issues in targets.items():
+            position = positions[chapter_id]
+            context = self.signoff_context(position)
+            key = "chapter:" + chapter_id if chapter_id is not None else "opening"
+            if content_hash(context["candidate"]) == unit["targetHashes"][key]:
+                self.revise_for_signoff(position, context, issues, primer)
+                self.snapshot("Whole-guide revision saved", "Returning the revised text to editorial review")
+        unit.pop("targetHashes", None)
+        unit.pop("pending")
+        self.snapshot("Checking revised guide", "Rechecking the chapter text and the order it teaches")
+
+    def review_guide(self, primer):
+        unit = self.state["exposition"].setdefault("guide", {})
         chapters = self.book["chapters"]
-        # Later revisions can affect the reading order around an already checked chapter.
-        # Sweep until a whole pass finds every receipt still current.
-        positions = [None, *range(len(chapters))]
-        while any([self.signoff_unit(position, primer) for position in positions]):
-            pass
+        digest = edition_digest(self.book)
+        if has_exposition_approval(unit, digest, chapters):
+            return True
+        if unit.get("pending"):
+            self.apply_guide_findings(unit, primer)
+            return False
+        if unit.get("rounds", 0) >= MAX_GUIDE_REVIEWS:
+            raise DraftRejected("The editorial review still has unresolved whole-guide findings")
+        unit.pop("approval", None)
+        brief = self.state["brief"]
+        outline = {"premise": brief["premise"], "chapters": [
+            {"id": chapter["id"], "mapPartIds": chapter["mapPartIds"]} for chapter in brief["chapters"]
+        ]}
+        payload = {"candidate": whole_guide_candidate(self.book), "outline": outline,
+                   "priorFindings": unit.get("priorFindings", []), **self.architecture_context()}
+        self.snapshot("Reviewing the whole guide", "Checking what a newcomer can explain from the book")
+        result = self.draft(editorial.RESEARCH + "\n" + editorial.GUIDE_REVIEW_FORMAT, payload,
+                            unit.setdefault("research", []), "Whole guide review",
+                            lambda value: editorial.exposition_review(
+                                value, [chapter["id"] for chapter in chapters]), 6500)
+        unit.pop("research", None)
+        unit["rounds"] = unit.get("rounds", 0) + 1
+        if result["decision"] == "approve":
+            unit["approval"] = {"sha256": digest, "checks": result["checks"]}
+            self.snapshot("Whole guide approved", "The review confirmed the purpose, mechanism, and a design choice")
+            return True
+        unit.update(pending=result, priorFindings=result["findings"])
+        if result["decision"] == "revise":
+            targets = {"opening": content_hash(opening_content(self.book))}
+            targets.update(("chapter:" + chapter["id"], content_hash(chapter_content(chapter))) for chapter in chapters)
+            unit["targetHashes"] = targets
+        self.snapshot("Whole-guide changes requested", "Saving editorial findings for the next revision")
+        self.apply_guide_findings(unit, primer)
+        return False
+
+    def approve_edition(self, primer):
+        while True:
+            if self.requires_exposition and self.review_outline(primer):
+                self.write_and_review(primer)
+                self.images()
+            chapters = self.book["chapters"]
+            # Later revisions can affect the reading order around an already checked chapter.
+            # Sweep until a whole pass finds every receipt still current.
+            positions = [None, *range(len(chapters))]
+            while any([self.signoff_unit(position, primer) for position in positions]):
+                pass
+            if not self.requires_exposition:
+                break
+            before_art = edition_digest(self.book)
+            self.images()
+            if edition_digest(self.book) != before_art:
+                continue
+            outline = self.state["exposition"]["outline"]
+            digest = outline_digest(self.state["brief"], self.architecture)
+            if has_exposition_approval(outline, digest, chapters, outline=True) and self.review_guide(primer):
+                break
         units = self.state["signoff"]["units"]
         proof_ids = {check["evidenceId"] for unit in units.values()
                      for check in unit["approval"]["checks"] if "evidenceId" in check}
@@ -1425,6 +1612,8 @@ class Run:
                 raise DraftRejected("One of the guide's source excerpts no longer matches the pinned version")
         self.book["editorialReview"] = {"openingIssues": 0, "chaptersReviewed": len(chapters), "remainingIssues": [],
                                         "revisions": sum(unit["revisions"] for unit in units.values())}
+        if self.requires_exposition:
+            self.book["editorialReview"].update(outlineApproved=True, wholeGuideApproved=True)
         self.book["editionSignoff"] = {"sha256": edition_digest(self.book), "chaptersChecked": len(chapters)}
         if not signed_edition(self.book, self.state):
             raise DraftRejected("Editorial approval is missing or applies to a different edition")
@@ -1433,13 +1622,15 @@ class Run:
         if not self.state["brief"]:
             self.map_architecture(primer)
             self.plan(primer)
+        if self.requires_exposition:
+            self.review_outline(primer)
         if not self.architecture and not self.pilot and self.book["chapters"][0].get("sections"):
             self.test_opening(primer)
             self.images(cover_only=True)
         for position, chapter in enumerate(self.book["chapters"]):
             if not chapter.get("sections"):
                 self.write(chapter, position, primer)
-                if self.pilot:
+                if self.pilot and not self.requires_exposition:
                     raise Paused("Pilot checkpoint after the first chapter")
                 if position == 0 and not self.architecture:
                     self.test_opening(primer)
@@ -1450,6 +1641,10 @@ class Run:
                 if position == 0:
                     self.signoff_unit(None, primer)
                 self.signoff_unit(position, primer)
+                if position == 0 and self.pilot and self.requires_exposition:
+                    if self.review_outline(primer):
+                        raise WorkSlice("The revised outline is saved for the next writing session")
+                    raise Paused("Pilot checkpoint after editorial approval of the outline and overview")
         if self.requires_signoff:
             return
         if not self.architecture and not self.state.get("initialLessonChecksDone"):
@@ -1472,6 +1667,8 @@ class Run:
         seen = self.state.setdefault("readerFeedback", []) if notes else []
         if self.review_existing and not self.state.get("signoffRecheck"):
             self.state.pop("signoff", None)
+            if self.requires_exposition:
+                self.state.get("exposition", {}).pop("guide", None)
             self.state["signoffRecheck"] = True
             self.snapshot("Rechecking the signed edition", "The current draft is available while the opening and chapters are checked")
         if notes and notes not in seen:
@@ -1512,7 +1709,9 @@ class Run:
             self.snapshot("Book paused", detail, status="paused")
             return 75
         self.state.pop("signoffRecheck", None)
-        self.snapshot("Book ready", "The opening, chapters, and pinned source passed editorial sign-off", status="complete")
+        detail = ("The outline, whole guide, chapters, and pinned source passed editorial review"
+                  if self.requires_exposition else "The opening, chapters, and pinned source passed editorial sign-off")
+        self.snapshot("Book ready", detail, status="complete")
         return 0
 
     def execute(self):

@@ -28,7 +28,9 @@ The native scanner excludes symbolic links, Git submodules and unsupported speci
 
 ## AI pipeline
 
-Atlas generation works without an AI API key. With the book worker enabled, a pinned snapshot enters a durable book queue. The writer starts with the project's purpose and draws a small map of the main responsibilities. A separate source review checks each responsibility and handoff before the map can guide the outline. The first chapter explains the whole project in plain language. When one main route fits, the diagram follows it and the prose explains the other branches. Later chapters walk through the important inputs, decisions, outputs, and short source excerpts. A short example can illustrate a specific idea.
+Atlas generation works without an AI API key. With the book worker enabled, a pinned snapshot enters a durable book queue. The writer starts with the project's purpose, the result it gives people, and the ideas that make that result possible. It draws a small map of the main responsibilities. A separate source review checks each responsibility and handoff before the map can guide the outline. The outline begins with the whole system and uses later chapters to answer the questions that overview raises. An independent editor checks the questions and reading order before drafting begins.
+
+Each chapter explains the idea in ordinary words, shows how this project implements it, and says what an important design choice makes possible. Short examples, diagrams, and pinned excerpts serve specific explanations. The guide is written so readers can understand the project with the repository closed.
 
 The default direct provider integration is MiniMax; a configured authenticated text proxy is also supported. Images use a separate image credential when a text proxy is used. Network availability, model access, provider cost and generated quality belong to the operator. Tests use controlled provider responses and do not demonstrate a live provider account's behavior.
 
@@ -36,7 +38,7 @@ The default direct provider integration is MiniMax; a configured authenticated t
 
 Readers can watch the book take shape as the writer saves draft chapters, revisions, and illustrations. Chapters stay readable during revision, and the page shows whether the book is a draft, paused, or complete. The writer stores its research and review receipts in a private checkpoint.
 
-A separate editorial pass checks the opening and each chapter. Approval requires a quote from the current draft for each criterion, plus a pinned excerpt for checks that require source evidence. Findings send the affected text back for targeted revision. A change to the text or its reading context triggers another review. The worker revalidates the book's excerpts against the pinned snapshot before marking the edition complete.
+A separate editorial pass checks the opening and each chapter. Approval requires a quote from the current draft for each criterion, plus a pinned excerpt for checks that require source evidence. A whole-guide reader then checks whether the finished text teaches the project's purpose, how its main parts fit, and why a design choice matters. Gaps in the prose go back for revision. Gaps in the questions or reading order go back to planning. A change to the text or its reading context triggers another review. The worker revalidates the book's excerpts against the pinned snapshot before marking the edition complete. Fresh runs use these gates. Older checkpoints keep their original workflow.
 
 The worker saves review and repair progress between work slices. If it reaches the repair limit with open findings, it pauses with the draft saved. Provider failures use the worker's retry policy.
 
