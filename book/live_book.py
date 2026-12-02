@@ -16,7 +16,7 @@ from live_provider import MiniMax, ProviderError
 from repository_evidence import RepositoryEvidence
 
 
-ALGORITHM = "live-book-v13"
+ALGORITHM = "live-book-v15"
 TEXT_MODEL = "MiniMax-M3.1-Flash"
 IMAGE_MODEL = "MiniMax-H3-Image"
 MAX_REQUESTS = 32
@@ -25,6 +25,7 @@ PUBLIC_LIMIT = 8 * 1024 * 1024
 PRIVATE_LIMIT = 32 * 1024 * 1024
 BOOK_CHAPTER_BYTES = 7_500_000
 MAX_SINGLE_CHAPTER_BYTES = 200_000
+MAX_ARCHITECTURE_REVIEW_PASSES = 4
 MAX_CHAPTER_REPAIR_PASSES = 30
 READER_CITATION_NOTE = "The automated reader and judge could not identify a passage supporting the reader's answer."
 
@@ -130,6 +131,23 @@ def trace_evidence_ids(plan):
     ]))
 
 
+def architecture_evidence_ids(architecture):
+    rows = [*architecture["connections"], *architecture["boxes"], architecture]
+    return list(dict.fromkeys(key for row in rows for key in row.get("evidenceIds", [])))
+
+
+def overview_diagram(architecture):
+    if len(architecture["boxes"]) < 2 or not architecture["connections"]:
+        return None
+    return {
+        "type": "diagram", "title": "How the main pieces fit together",
+        "nodes": [{"id": box["id"], "label": box["title"]} for box in architecture["boxes"]],
+        "edges": [{"from": edge["from"], "to": edge["to"], "label": edge["handoff"]}
+                  for edge in architecture["connections"]],
+        "evidenceIds": architecture_evidence_ids(architecture)[:8],
+    }
+
+
 def recent_research(batches, max_bytes=60_000):
     retained = []
     used = 0
@@ -168,6 +186,10 @@ class Run:
     @property
     def book(self):
         return self.state["book"]
+
+    @property
+    def architecture(self):
+        return self.state.get("architectureMap")
 
     def load(self):
         state = json.loads(self.checkpoint_path.read_bytes()) if self.checkpoint_path.exists() and not self.new_run else None
@@ -388,10 +410,92 @@ class Run:
                 self.snapshot("Checking the draft", f'{scope} · repairing an incomplete document or unsupported reference')
         raise DraftRejected(f"Document could not pass the writing checks for {scope}")
 
+    def map_architecture(self, primer):
+        approval = self.state.get("architectureApproval", {})
+        if self.architecture and approval.get("mapSha256") == hashlib.sha256(encode(self.architecture)).hexdigest():
+            return
+        # Earlier checkpoints could mark an unchecked map approved. Only a receipt
+        # for the exact map can skip this stage, even when resuming before the outline.
+        self.state.pop("architectureApproval", None)
+        if self.state.pop("architectureReviewed", False):
+            self.state.pop("architectureReviewPasses", None)
+        while True:
+            pass_count = self.state.get("architectureReviewPasses", 0)
+            if pass_count >= MAX_ARCHITECTURE_REVIEW_PASSES:
+                raise DraftRejected(f"Architecture map still has source findings after {pass_count} reviews")
+            findings = self.state.get("architectureFindings", [])
+            if not self.architecture or findings:
+                self.draft_architecture(primer, findings)
+
+            architecture = self.architecture
+            targets = [
+                *(f'box:{box["id"]}' for box in architecture["boxes"]),
+                *(f'edge:{edge["from"]}->{edge["to"]}' for edge in architecture["connections"]),
+            ]
+            payload = {"repositoryMap": primer, **self.architecture_context(), "reviewTargets": targets}
+            past = self.state.setdefault("architectureReviewResearch", [])
+
+            def validate_review(value):
+                issues = editorial.map_review(value, architecture, context_evidence([payload, past], self.evidence))
+                checks = [{field: row[field] for field in ("target", "evidenceId", "explanation")}
+                          for row in value["checks"]] if not issues else []
+                return issues, checks
+
+            self.snapshot("Checking the architecture map", "Comparing each responsibility and handoff with pinned source")
+            findings, checks = self.draft(
+                editorial.RESEARCH + "\n" + editorial.MAP_REVIEW_FORMAT, payload, past, "Architecture map review",
+                validate_review, 9000,
+            )
+            self.state["architectureReviewPasses"] = pass_count + 1
+            if findings:
+                self.state["architectureFindings"] = findings
+                self.snapshot("Architecture map needs revision", f"{len(findings)} findings remain before outlining")
+            else:
+                self.state["architectureReviewed"] = True
+                self.state["architectureApproval"] = {
+                    "mapSha256": hashlib.sha256(encode(architecture)).hexdigest(),
+                    "checks": checks,
+                }
+                for field in ("architectureResearch", "architectureReviewResearch", "architectureFindings"):
+                    self.state.pop(field, None)
+                count = len(self.architecture["boxes"])
+                self.snapshot("Architecture map ready", f"{count} source-backed parts guide the outline")
+                return
+
+    def draft_architecture(self, primer, findings):
+        payload = {"repositoryMap": primer}
+        if findings:
+            self.snapshot("Revising the architecture map", "Resolving source findings before planning the book")
+            payload.update(self.architecture_context(), earlierMapFindings=findings,
+                           mapReviewResearch=recent_research(self.state.get("architectureReviewResearch", [])))
+        else:
+            self.snapshot("Mapping the codebase", "Identifying what it does and how its main parts interact")
+        past = self.state.setdefault("architectureResearch", [])
+        self.state["architectureMap"] = self.draft(
+            editorial.RESEARCH + "\n" + editorial.MAP_FORMAT, payload, past, "Architecture map",
+            lambda value: editorial.architecture_map(value, context_evidence([payload, past], self.evidence)), 7200,
+        )
+        self.state.pop("architectureFindings", None)
+        self.snapshot("Architecture map drafted", "Saved for a separate check against the code")
+
+    def architecture_context(self):
+        if not self.architecture:
+            return {}
+        keys = dict.fromkeys([
+            *architecture_evidence_ids(self.architecture),
+            *(row["evidenceId"] for row in self.state.get("architectureApproval", {}).get("checks", [])),
+        ])
+        return {
+            "architectureMap": self.architecture,
+            "architectureSources": [self.register(self.evidence[key]) for key in keys],
+        }
+
     def plan(self, primer):
-        self.snapshot("Planning the book", "Studying entry points, documentation, examples, and native source records")
-        brief = self.draft(editorial.RESEARCH + "\n" + editorial.PLAN_FORMAT, {"repositoryMap": primer},
-                           self.state["planResearch"], "Book outline", editorial.outline, 24000)
+        self.snapshot("Planning the book", "Organizing the overview and deeper chapters around the code")
+        payload = {"repositoryMap": primer, **self.architecture_context()}
+        brief = self.draft(editorial.RESEARCH + "\n" + editorial.PLAN_FORMAT, payload,
+                           self.state["planResearch"], "Book outline",
+                           lambda value: editorial.outline(value, self.architecture), 24000)
         self.state["brief"] = brief
         for key in ("title", "subtitle", "introduction"):
             self.book[key] = brief[key]
@@ -404,6 +508,25 @@ class Run:
             self.book["cover"] = self.image_status(brief["cover"], "planned")
         self.snapshot("Outline ready", f'{len(self.book["chapters"])} planned chapters and an opening are available')
 
+    def reader_journey(self, position):
+        """Give each writing pass its place in the book and neighboring reader questions."""
+        chapters = self.book["chapters"]
+        journey = {
+            "chapterNumber": position + 1,
+            "chapterCount": len(chapters),
+        }
+        if self.architecture:
+            journey["mapPartIds"] = self.state["brief"]["chapters"][position]["mapPartIds"]
+        elif self.state["brief"].get("example"):
+            journey["bookExample"] = self.state["brief"]["example"]
+        if position:
+            previous = chapters[position - 1]
+            journey["previous"] = {"question": previous["question"], "result": previous.get("recap")}
+        if position + 1 < len(chapters):
+            following = chapters[position + 1]
+            journey["next"] = {"question": following["question"], "goal": following["summary"]}
+        return journey
+
     def plan_lesson(self, position, primer, exercise_issue=None, repair_attempt=None):
         brief = self.state["brief"]
         assignment = brief["chapters"][position]
@@ -415,6 +538,7 @@ class Run:
         past = self.state.setdefault("lessonResearch", {}).setdefault(key, [])
         payload = {
             "assignment": assignment, "mainBookExample": brief["example"], "repositoryMap": primer,
+            "readerJourney": self.reader_journey(position),
             "outlineResearch": recent_research(self.state["planResearch"]),
             "currentChapterSources": self.book["chapters"][position].get("evidence", []),
         }
@@ -440,7 +564,7 @@ class Run:
     def prune_evidence(self, primer):
         # Keep source that can still be referenced by a plan, a published lesson, or an active task.
         used = context_evidence([
-            primer, self.state["planResearch"], list(self.state["chapterResearch"].values()),
+            primer, self.architecture_context(), self.state["planResearch"], list(self.state["chapterResearch"].values()),
             list(self.state.get("lessonResearch", {}).values()),
         ], self.evidence)
         for plan in self.state.get("lessonPlans", {}).values():
@@ -452,27 +576,32 @@ class Run:
 
     def write(self, chapter, position, primer, issues=None, edit_log="edits"):
         key, title = chapter["id"], chapter["title"]
-        plan = self.plan_lesson(position, primer)
-        trace_ids = trace_evidence_ids(plan)
         chapter["status"] = "revising" if chapter.get("sections") else "writing"
         verb = "Revising" if chapter["status"] == "revising" else "Writing"
-        self.snapshot(verb + " a chapter", title)
         brief = self.state["brief"]
         past = self.state["chapterResearch"].setdefault(key, [])
         prior = self.state["data"]
         prior_ids = [item["id"] for item in brief["chapters"][:position] if item["id"] in prior]
         available = {name: prior[name] for name in prior_ids[-8:]}
         recap = {
-            "premise": brief["premise"], "example": brief["example"], "glossary": brief["glossary"],
+            "premise": brief["premise"], "glossary": brief["glossary"],
             "outline": [{k: c[k] for k in ("id", "title", "question", "summary", "depth")} for c in brief["chapters"]],
             "earlierRecaps": {name: prior[name]["recap"][:320] for name in prior_ids[:-8]},
             "alreadyTaught": available, "opening": self.book["introduction"],
         }
         payload = {
             "brief": recap, "assignment": brief["chapters"][position],
+            "readerJourney": self.reader_journey(position),
             "repositoryMap": primer, "earlierResearch": recent_research(self.state["planResearch"]),
-            "lessonPlan": plan, "traceExcerpts": [self.register(self.evidence[anchor]) for anchor in trace_ids],
+            **self.architecture_context(),
         }
+        if not self.architecture:
+            plan = self.plan_lesson(position, primer)
+            payload.update(lessonPlan=plan, traceExcerpts=[
+                self.register(self.evidence[anchor]) for anchor in trace_evidence_ids(plan)
+            ])
+            recap["example"] = brief["example"]
+        self.snapshot(verb + " a chapter", title)
         prior_source_ids = list(dict.fromkeys(
             anchor for data in reversed(list(available.values())) for anchor in data["evidenceIds"]
         ))[:6]
@@ -482,6 +611,16 @@ class Run:
         chapter_limit = min(MAX_SINGLE_CHAPTER_BYTES, BOOK_CHAPTER_BYTES // len(self.book["chapters"]))
 
         def validate(value):
+            if position == 0 and self.architecture:
+                sections = editorial.items(value.get("sections"), 1, 8)
+                first = editorial.items(sections[0].get("blocks"), 1, 14)
+                if first[0].get("type") != "paragraph":
+                    raise editorial.Rejected("Begin the overview with a plain-language paragraph before code or diagrams")
+                diagram = overview_diagram(self.architecture)
+                if diagram:
+                    if len(first) == 14:
+                        raise editorial.Rejected("Leave room for the source-backed map after the overview's first paragraph")
+                    first.insert(1, diagram)
             result = editorial.chapter(value, context_evidence([payload, past], self.evidence),
                                        chapter["depth"], bool(self.evidence))
             if len(encode(result)) > chapter_limit:
@@ -494,7 +633,8 @@ class Run:
                                    "evidenceIds": [row["id"] for row in result["evidence"]]}
         current_figure = chapter.get("illustration")
         chapter.update(result, status="available", revision=chapter["revision"] + 1)
-        chapter["readerReview"] = {"status": "checking"}
+        if not self.architecture:
+            chapter["readerReview"] = {"status": "checking"}
         if current_figure and current_figure.get("src"):
             chapter["sections"][0]["blocks"].append(current_figure)
         elif illustration:
@@ -584,6 +724,8 @@ class Run:
         self.snapshot("Revising selected passages", chapter["title"])
         context, sources = review_chapters([chapter])
         payload = {"chapter": context[0], "citedSources": sources, "findings": findings,
+                   "readerJourney": self.reader_journey(position),
+                   **self.architecture_context(),
                    "editStage": "editorial" if repair_log == "edits" else "followup"}
         if reader_check:
             payload["readerExercise"] = self.state["lessonPlans"][chapter["id"]]["challenge"]["question"]
@@ -603,7 +745,8 @@ class Run:
         chapter.update(sections=sections, status="available", revision=chapter["revision"] + 1)
         if question is not None:
             chapter["question"] = self.state["brief"]["chapters"][position]["question"] = question
-        chapter["readerReview"] = {"status": "checking"}
+        if not self.architecture:
+            chapter["readerReview"] = {"status": "checking"}
         self.state.setdefault(repair_log, []).append(chapter["id"])
         self.snapshot("Passages revised", chapter["title"])
 
@@ -624,8 +767,8 @@ class Run:
             candidate = "The reader identified this primary worked example. Check it against the pinned source before using it: "
             self.write(chapter, 0, primer, assessment["issues"] + [candidate + assessment["primaryExample"]], edit_log=None)
             self.book["readerTest"]["revised"] = True
-        elif not assessment["issues"]:
-            self.state["brief"]["example"] = assessment["primaryExample"]
+        # The reader's restatement tests the teaching. The source-informed outline
+        # remains the shared example for later chapters, even when the reader passes.
         self.state["openingTestDone"] = True
         self.snapshot("First lesson ready", "The worked example is established for the rest of the book")
 
@@ -633,6 +776,12 @@ class Run:
         base = {"title": self.book["title"], "introduction": self.book["introduction"],
                 "chapterMap": [{"id": row["id"], "question": row["question"], "recap": row["recap"][:450]}
                                for row in self.book["chapters"]]}
+        if self.architecture:
+            base["architectureMap"] = self.architecture
+            for entry, assignment in zip(base["chapterMap"], self.state["brief"]["chapters"]):
+                entry["mapPartIds"] = assignment["mapPartIds"]
+        else:
+            base["bookExample"] = (self.state.get("brief") or {}).get("example")
         open_checks = {row["id"]: row.get("readerReview", {}).get("issues", []) for row in chapters}
         phase = progress_key or ("revisionReviewProgress" if earlier_issues else "editorialProgress")
         results = self.state.setdefault(phase, {"opening": {"issues": [], "introduction": []}, "chapters": {}})
@@ -647,6 +796,9 @@ class Run:
                 groups.append(compacted)
         for group, sources in groups:
             chapter_ids = {row["id"] for row in group}
+            if self.architecture:
+                for key in architecture_evidence_ids(self.architecture):
+                    sources.setdefault(key, editorial.source_block(self.evidence[key]))
             context = {"book": dict(base, chapters=group), "citedSources": sources,
                        "reviewChapterIds": [row["id"] for row in group],
                        "reviewOpening": not results["chapters"] and not earlier_issues,
@@ -665,13 +817,13 @@ class Run:
         return results
 
     def review(self):
-        if self.book["readerTest"]["revised"] and "firstLessonFollowup" not in self.state:
+        if self.book.get("readerTest", {}).get("revised") and "firstLessonFollowup" not in self.state:
             self.snapshot("Retesting the first lesson", "Checking the revised example with a new reader pass")
             assessment = self.cold_read(self.book["chapters"][0])
             self.state["firstLessonFollowup"] = assessment
             self.book["readerTest"]["followupIssues"] = len(assessment["issues"])
             self.snapshot("First lesson checked again", "The findings are available to the whole-book editor")
-        self.snapshot("Reviewing the whole book", "Checking the opening, examples, continuity, and source explanations")
+        self.snapshot("Reviewing the whole book", "Checking what the book teaches against the pinned source")
         findings = self.editorial_review(self.book["chapters"])
         selected = [key for key, issues in findings["chapters"].items() if issues]
         self.state["editor"] = findings
@@ -822,11 +974,12 @@ class Run:
             log = f'reviewRepairPass{record["passes"]}'
             if findings and key not in self.state.get(log, []):
                 self.revise_passages(chapter, position, primer, findings, log,
-                                     reader_check=True, repair_pass=record["passes"])
+                                     reader_check=not self.architecture, repair_pass=record["passes"])
             if record["citation"]:
                 self.state["lessonChecks"].pop(key, None)
-            record["phase"] = "reader"
-            self.snapshot("Retesting a revised chapter", chapter["title"])
+            record["phase"] = "editorial" if self.architecture else "reader"
+            label = "Rechecking the revised chapter" if self.architecture else "Retesting a revised chapter"
+            self.snapshot(label, chapter["title"])
         if record["phase"] == "reader":
             self.assess_lesson(chapter, position, primer)
             record["phase"] = "editorial"
@@ -913,8 +1066,9 @@ class Run:
 
     def write_and_review(self, primer):
         if not self.state["brief"]:
+            self.map_architecture(primer)
             self.plan(primer)
-        if not self.pilot and self.book["chapters"][0].get("sections"):
+        if not self.architecture and not self.pilot and self.book["chapters"][0].get("sections"):
             self.test_opening(primer)
             self.images(cover_only=True)
         for position, chapter in enumerate(self.book["chapters"]):
@@ -922,12 +1076,12 @@ class Run:
                 self.write(chapter, position, primer)
                 if self.pilot:
                     raise Paused("Pilot checkpoint after the first chapter")
-                if position == 0:
+                if position == 0 and not self.architecture:
                     self.test_opening(primer)
                     self.images(cover_only=True)
-            if not self.pilot and not self.state.get("initialLessonChecksDone"):
+            if not self.architecture and not self.pilot and not self.state.get("initialLessonChecksDone"):
                 self.check_lesson(chapter, position, primer, "lessonRepairs")
-        if not self.state.get("initialLessonChecksDone"):
+        if not self.architecture and not self.state.get("initialLessonChecksDone"):
             self.state["initialLessonChecksDone"] = True
             self.snapshot("First pass of chapter checks finished", "Reviewing the book as a whole")
         if self.state["editor"] is None:
@@ -938,8 +1092,9 @@ class Run:
                 self.revise_passages(chapter, position, primer, self.state["editor"]["chapters"][key], "edits")
         self.check_revisions()
         self.finish_findings(primer)
-        for position, chapter in enumerate(self.book["chapters"]):
-            self.check_lesson(chapter, position, primer)
+        if not self.architecture:
+            for position, chapter in enumerate(self.book["chapters"]):
+                self.check_lesson(chapter, position, primer)
 
     def execute(self):
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -1003,6 +1158,7 @@ class Run:
                 # finishing an interrupted rewrite of that text.
                 chapter["status"] = "available"
             self.snapshot("Book ready with review notes" if open_review else "Book ready",
+                          "Writing and source-backed editorial review finished" if self.architecture else
                           "The writing, reader checks, editorial revision, and illustration pass finished", status="complete")
             return 0
 

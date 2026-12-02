@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from live_book import Paused, Run, context_evidence, review_chapters
+from live_book import Paused, Run as ArchitectureRun, context_evidence, review_chapters
 import live_editorial as editorial
 from live_provider import ProviderError
 
@@ -19,6 +19,13 @@ FIRST = {"id": "hello", "title": "Print a greeting", "question": "What is it for
 SECOND = {"id": "implementation", "title": "Inside the greeting", "question": "Where is the text built?",
           "summary": "See how the greeting is assembled.", "depth": "implementation", "research": "Read the format function."}
 COVER = {"prompt": "A small greeting sent from a terminal", "alt": "A greeting", "caption": "A conceptual illustration."}
+
+
+class Run(ArchitectureRun):
+    """Build pre-map checkpoint fixtures for the legacy resume and repair tests."""
+
+    def map_architecture(self, primer):
+        pass
 
 
 class Evidence:
@@ -178,6 +185,26 @@ class LiveBookTests(unittest.TestCase):
             self.assertEqual(run.book["chapters"][0]["revision"], 2)
             self.assertEqual(model.requests[4]["brief"]["example"], example()["example"])
             self.assertEqual(model.requests[-1]["firstLessonReaderIssues"], [])
+
+    def test_next_chapter_carries_the_planned_case_and_previous_reader_result(self):
+        with tempfile.TemporaryDirectory() as temp, patch("live_book.RepositoryEvidence", return_value=Evidence()):
+            root = Path(temp)
+            outline = example()
+            reader = cold_read()
+            previous_result = "The caller gets the fixed string hello."
+            clean_review = {"opening": {"issues": [], "introduction": []},
+                            "chapters": [{"id": "hello", "issues": []}, {"id": "implementation", "issues": []}]}
+            model = Model([outline, chapter(previous_result), reader, chapter("Read the return statement."), clean_review])
+            run = Run(root, root, model, 30)
+            self.assertEqual(run.execute(), 0)
+            plans = [payload["readerJourney"] for kind, payload in model.lesson_requests if kind == "plan"]
+            drafts = [payload["readerJourney"] for payload in model.requests if "lessonPlan" in payload]
+            self.assertEqual(plans, drafts)
+            self.assertEqual(drafts[0]["next"]["question"], SECOND["question"])
+            self.assertEqual(drafts[1]["previous"], {"question": FIRST["question"], "result": previous_result})
+            self.assertNotEqual(reader["primaryExample"], outline["example"])
+            self.assertEqual(drafts[1]["bookExample"], outline["example"])
+            self.assertEqual(model.requests[-1]["book"]["bookExample"], outline["example"])
 
     def test_citation_scope_requires_an_excerpt_in_this_model_call(self):
         evidence = {"a": {"path": "a.py"}, "b": {"path": "b.py"}}

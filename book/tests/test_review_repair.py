@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_live_book import Evidence, FIRST, Model, SECOND, change_paragraph, chapter, cold_read, example
+from test_live_book import Evidence, FIRST, Model, Run, SECOND, change_paragraph, chapter, cold_read, example
 import live_book
 
 
@@ -51,7 +51,7 @@ class ReviewRepairTests(unittest.TestCase):
             "opening": CLEAN_OPENING,
             "chapters": [{"id": FIRST_ID, "issues": []}, {"id": TARGET_ID, "issues": []}],
         }
-        baseline = live_book.Run(
+        baseline = Run(
             self.root, self.root,
             Model([example(), chapter("First chapter"), cold_read(), chapter("Second chapter"), clean_review]),
             30,

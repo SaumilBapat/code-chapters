@@ -1,0 +1,171 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from test_live_book import Evidence, FIRST, SECOND, Model, chapter, example
+from live_book import MAX_ARCHITECTURE_REVIEW_PASSES, Run
+
+
+class TwoPartEvidence(Evidence):
+    text = ("def greet():", "    return 'hello'", "", "def send():", "    return greet()")
+
+    def context(self):
+        record = super().context()
+        record["operations"].append(self.anchor("main.py", 4, 5))
+        return record
+
+
+def architecture():
+    return {
+        "purpose": "Give callers a fixed greeting.",
+        "boundary": "The code returns a value for another program to use. It sends nothing over a network.",
+        "boxes": [
+            {"id": "call", "title": "Serve the caller", "responsibility": "Request a greeting for the caller.",
+             "evidenceIds": ["source-4-5"]},
+            {"id": "format", "title": "Build the greeting", "responsibility": "Return the fixed greeting.",
+             "evidenceIds": ["source-1-2"]},
+        ],
+        "connections": [{"from": "call", "to": "format", "handoff": "Call greet",
+                         "evidenceIds": ["source-4-5"]}],
+    }
+
+
+def outline(*, tiny=False):
+    value = example()
+    value.pop("example")
+    value["cover"] = None
+    value["chapters"] = [{**FIRST, "mapPartIds": []}]
+    if not tiny:
+        value["chapters"].append({**SECOND, "mapPartIds": ["call", "format"]})
+    return value
+
+
+def review(*, tiny=False):
+    return {
+        "opening": {"issues": [], "introduction": []},
+        "chapters": [{"id": name, "issues": []} for name in (
+            [FIRST["id"]] if tiny else [FIRST["id"], SECOND["id"]]
+        )],
+    }
+
+
+def map_approval(value):
+    return {"issues": [], "checks": [
+        *({"target": "box:" + box["id"], "evidenceId": box["evidenceIds"][0], "explanation": box["responsibility"]}
+          for box in value["boxes"]),
+        *({"target": f'edge:{edge["from"]}->{edge["to"]}', "evidenceId": edge["evidenceIds"][0],
+           "explanation": "send() returns the result of calling greet() directly."}
+          for edge in value["connections"]),
+    ]}
+
+
+class ArchitectureBookTests(unittest.TestCase):
+    def test_saved_map_drives_outline_overview_chapters_and_content_review(self):
+        with tempfile.TemporaryDirectory() as temp, patch("live_book.RepositoryEvidence", return_value=TwoPartEvidence()):
+            root = Path(temp)
+            pinned_map = architecture()
+            invalid_map = architecture()
+            invalid_map["connections"][0]["evidenceIds"] = ["unknown"]
+            wrong_map = architecture()
+            wrong_map["connections"][0]["handoff"] = "Queue a network request"
+            mapping = Model([invalid_map, wrong_map])
+            run = Run(root, root, mapping, 2)
+            self.assertEqual(run.execute(), 75)
+            self.assertEqual(run.book["resumeReason"], "work_slice")
+            self.assertIn("exact supplied source evidence", mapping.requests[1]["correction"])
+            self.assertEqual(run.state["architectureMap"], wrong_map)
+            self.assertIsNone(run.state["brief"])
+            # A permissive pre-outline checkpoint must not bypass the new proof.
+            run.state["architectureReviewed"] = True
+            run.state["architectureReviewPasses"] = 1
+            run.checkpoint_path.write_text(json.dumps(run.state))
+
+            finding = "send() calls greet() directly. The code does not create a network request."
+            reviewer = Model([{"issues": []},
+                              {"requests": [{"op": "read", "path": "main.py", "start": 5, "end": 5}]},
+                              {"issues": [finding]}])
+            reviewed_map = Run(root, root, reviewer, 3)
+            self.assertEqual(reviewed_map.execute(), 75)
+            self.assertEqual(reviewed_map.book["resumeReason"], "work_slice")
+            self.assertEqual(reviewer.requests[0]["architectureMap"], wrong_map)
+            self.assertEqual(reviewer.requests[0]["architectureSources"][0]["excerpt"], "def send():\n    return greet()")
+            self.assertEqual(reviewer.requests[0]["reviewTargets"], ["box:call", "box:format", "edge:call->format"])
+            self.assertTrue(reviewer.requests[1]["correction"])
+            self.assertEqual(reviewed_map.state["architectureFindings"], [finding])
+            self.assertIsNone(reviewed_map.state["brief"])
+
+            pinned_map["connections"][0]["evidenceIds"] = ["source-5-5"]
+            unsupported = map_approval(pinned_map)
+            unsupported["checks"][0]["evidenceId"] = "unknown"
+            mapper = Model([pinned_map, unsupported, map_approval(pinned_map)])
+            revised_map = Run(root, root, mapper, 3)
+            self.assertEqual(revised_map.execute(), 75)
+            self.assertEqual(revised_map.book["resumeReason"], "work_slice")
+            self.assertEqual(mapper.requests[0]["architectureMap"], wrong_map)
+            self.assertEqual(mapper.requests[0]["earlierMapFindings"], [finding])
+            self.assertEqual(mapper.requests[0]["mapReviewResearch"][0][0]["result"]["id"], "source-5-5")
+            self.assertEqual(mapper.requests[1]["architectureMap"], pinned_map)
+            self.assertTrue(mapper.requests[2]["correction"])
+            self.assertTrue(revised_map.state["architectureReviewed"])
+            self.assertEqual(revised_map.state["architectureApproval"]["checks"], map_approval(pinned_map)["checks"])
+            self.assertIsNone(revised_map.state["brief"])
+
+            invalid_outline = outline()
+            invalid_outline["chapters"][1]["mapPartIds"] = ["call"]
+            model = Model([invalid_outline, outline(), chapter("A caller asks this program for a greeting."),
+                           chapter("The greeting function returns the string hello."), review()])
+            completed = Run(root, root, model, 12)
+            self.assertEqual(completed.execute(), 0)
+            self.assertEqual(completed.book["runId"], run.book["runId"])
+            self.assertEqual(model.requests[0]["architectureMap"], pinned_map)
+            self.assertIn("every mapped job", model.requests[1]["correction"])
+            first, second = model.requests[2:4]
+            self.assertEqual(first["readerJourney"]["next"]["question"], SECOND["question"])
+            self.assertEqual(second["readerJourney"]["mapPartIds"], ["call", "format"])
+            self.assertEqual(second["readerJourney"]["previous"]["result"], "A caller asks this program for a greeting.")
+            reviewed = model.requests[-1]
+            self.assertEqual(reviewed["book"]["architectureMap"], pinned_map)
+            self.assertIn("return greet()", reviewed["citedSources"]["source-5-5"]["excerpt"])
+            self.assertEqual(model.lesson_requests, [])
+            published = json.loads(completed.public_path.read_bytes())
+            self.assertEqual(published["schema"], "code-crawl-live-book-v1")
+            self.assertNotIn("readerTest", published)
+            self.assertNotIn("architectureMap", published)
+            self.assertNotIn("architectureApproval", published)
+            self.assertNotIn("readerReview", published["chapters"][0])
+            blocks = published["chapters"][0]["sections"][0]["blocks"]
+            self.assertEqual([block["type"] for block in blocks], ["paragraph", "diagram", "source"])
+            self.assertEqual(blocks[1]["edges"], [{"from": "call", "to": "format", "label": "Call greet"}])
+            self.assertIn("source-5-5", blocks[1]["evidenceIds"])
+
+    def test_small_repo_finishes_with_one_job_and_without_invented_arrows(self):
+        with tempfile.TemporaryDirectory() as temp, patch("live_book.RepositoryEvidence", return_value=Evidence()):
+            root = Path(temp)
+            tiny_map = architecture()
+            tiny_map["boxes"] = tiny_map["boxes"][1:]
+            tiny_map["connections"] = []
+            model = Model([tiny_map, map_approval(tiny_map), outline(tiny=True),
+                           chapter("Get a fixed greeting."), review(tiny=True)])
+            run = Run(root, root, model, 12)
+            self.assertEqual(run.execute(), 0)
+            self.assertEqual(len(run.book["chapters"]), 1)
+            self.assertEqual([block["type"] for block in run.book["chapters"][0]["sections"][0]["blocks"]],
+                             ["paragraph", "source"])
+
+    def test_map_with_persistent_source_findings_pauses_without_outlining(self):
+        with tempfile.TemporaryDirectory() as temp, patch("live_book.RepositoryEvidence", return_value=TwoPartEvidence()):
+            root = Path(temp)
+            responses = [architecture(), {"issues": ["Correct the handoff to match the call."]}]
+            model = Model(responses * MAX_ARCHITECTURE_REVIEW_PASSES)
+            run = Run(root, root, model, 30)
+            self.assertEqual(run.execute(), 75)
+            self.assertEqual(run.state["architectureReviewPasses"], MAX_ARCHITECTURE_REVIEW_PASSES)
+            self.assertIsNone(run.state["brief"])
+            self.assertNotIn("resumeReason", run.book)
+            self.assertIn("map still has source findings", run.book["activity"]["detail"])
+
+
+if __name__ == "__main__":
+    unittest.main()

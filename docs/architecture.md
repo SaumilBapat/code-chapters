@@ -28,7 +28,9 @@ The native scanner excludes symbolic links, Git submodules and unsupported speci
 
 ## AI pipeline
 
-Atlas generation works without an AI API key. With the book worker enabled, a pinned snapshot enters a durable book queue. The worker retrieves bounded source evidence, builds a plan, drafts chapters, checks citations and asks for editorial review. Repairs are bounded and resumable. Provider failures have explicit retry states; a published atlas remains available while a book is pending or stopped.
+Atlas generation works without an AI API key. With the book worker enabled, a pinned snapshot enters a durable book queue. The writer starts with the project's purpose and draws a small map of the main responsibilities. A separate source review checks each responsibility and handoff before the map can guide the outline. The first chapter explains the whole project. Later chapters walk through the important inputs, decisions, outputs, and source. A short example can illustrate a specific idea.
+
+The worker checks source links and reviews the content before generating optional art. Repairs are bounded and resumable. Provider failures have explicit retry states, and a published atlas stays available while its book is pending or stopped.
 
 The default direct provider integration is MiniMax; a configured authenticated text proxy is also supported. Images use a separate image credential when a text proxy is used. Network availability, model access, provider cost and generated quality belong to the operator. Tests use controlled provider responses and do not demonstrate a live provider account's behavior.
 
