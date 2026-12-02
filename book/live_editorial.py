@@ -179,7 +179,9 @@ earlier issues still apply to the current text. Keep the existing order where it
 SIGNOFF_FORMAT = """Independently review this final candidate for one opening or chapter. Judge
 the text as it stands. Use the book's reading order and system map for context. Use only
 the candidate's prose and supplied pinned source to approve it. You may ask for more
-exact source with {"requests":[...]}. Check each named criterion in the context. A title,
+exact source with {"requests":[...]}. Check every name in requiredCriteria. The
+criteriaNeedingSource list only says which criteria also need evidenceId. All other
+criteria still require a check. A title,
 file name, citation label, or assertion that the prose is clear is insufficient evidence.
 For an opening, look for a concrete person and task, what the project gives them, and a
 short, plain route through its main jobs. For a chapter, check how it connects to those
@@ -582,7 +584,10 @@ def signoff(value, required, passages, source_ids):
     checks = {}
     candidates = tuple(passages)
     eligible_sources = set(source_ids)
-    for row in items(value.get("checks"), len(required), len(required)):
+    rows = value.get("checks")
+    if not isinstance(rows, list) or len(rows) != len(required):
+        raise Rejected("Approval needs a check for every criterion: " + ", ".join(required))
+    for row in rows:
         if not isinstance(row, dict):
             raise Rejected("Expected a sign-off check object")
         criterion = string(row.get("criterion"), 120)

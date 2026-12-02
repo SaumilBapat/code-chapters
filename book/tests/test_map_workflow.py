@@ -242,8 +242,8 @@ class SignoffModel(Model):
         text = candidate["introduction"][0] if is_opening else candidate["sections"][0]["blocks"][0]["text"]
         return json.dumps({"findings": [], "checks": [
             {"criterion": name, "passage": text, "reason": "This sentence describes the actual fixed greeting.",
-             **({"evidenceId": "source-1-2"} if sourced else {})}
-            for name, sourced in payload["requiredChecks"].items()
+             **({"evidenceId": "source-1-2"} if name in payload["criteriaNeedingSource"] else {})}
+            for name in payload["requiredCriteria"]
         ]})
 
 

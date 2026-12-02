@@ -1303,8 +1303,9 @@ class Run:
             _, sources = review_chapters([current])
             for key in architecture_evidence_ids(self.architecture):
                 sources.setdefault(key, editorial.source_block(self.evidence[key]))
-        payload = {"candidate": candidate, "requiredChecks": required, "citedSources": sources,
-                   "architectureMap": self.architecture, "readingContext": adjacent}
+        payload = {"candidate": candidate, "requiredCriteria": list(required),
+                   "criteriaNeedingSource": [criterion for criterion, needs_source in required.items() if needs_source],
+                   "citedSources": sources, "architectureMap": self.architecture, "readingContext": adjacent}
         if position is not None:
             payload["bookOpening"] = opening
         return payload
@@ -1367,7 +1368,7 @@ class Run:
 
             def validate(value):
                 cited = context_evidence([past], self.evidence)
-                return editorial.signoff(value, context["requiredChecks"], passages,
+                return editorial.signoff(value, signoff_requirements(chapter), passages,
                                          context["citedSources"].keys() | cited.keys())
 
             self.snapshot("Checking for editorial sign-off", label)
