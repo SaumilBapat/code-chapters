@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_live_book import Evidence, FIRST, SECOND, Model, chapter, example
-from live_book import MAX_ARCHITECTURE_REVIEW_PASSES, Run, overview_diagram
+from test_live_book import Evidence, FIRST, SECOND, Model, change_paragraph, chapter, example
+from live_book import MAX_ARCHITECTURE_REVIEW_PASSES, Run as CurrentRun, overview_diagram, signed_edition
 from live_editorial import Rejected, architecture_map
 
 
@@ -16,6 +16,15 @@ class TwoPartEvidence(Evidence):
         record = super().context()
         record["operations"].append(self.anchor("main.py", 4, 5))
         return record
+
+
+class Run(CurrentRun):
+    """Keep the v15 map and resume protocol covered alongside the new publication gate."""
+
+    def load(self):
+        super().load()
+        if self.requires_signoff:
+            self.book["algorithm"] = "live-book-v15"
 
 
 def architecture():
@@ -186,6 +195,89 @@ class ArchitectureBookTests(unittest.TestCase):
             self.assertIsNone(run.state["brief"])
             self.assertNotIn("resumeReason", run.book)
             self.assertIn("map still has source findings", run.book["activity"]["detail"])
+
+
+class SignoffModel(Model):
+    def __init__(self, public_path, *, reject_every_opening=False):
+        tiny = architecture()
+        tiny["boxes"] = tiny["boxes"][1:]
+        tiny["connections"] = []
+        super().__init__([tiny, map_approval(tiny), outline(tiny=True), chapter("The function returns a short greeting.")])
+        self.public_path = public_path
+        self.reject_every_opening = reject_every_opening
+        self.opening_edits = 0
+        self.chapter_edits = 0
+        self.invalid_chapter_approval_returned = False
+        self.reads = []
+
+    def complete(self, system, user, max_tokens):
+        payload = json.loads(user.split("context follow.\n", 1)[1])
+        if "Revise the book's opening" in user:
+            self.opening_edits += 1
+            return json.dumps({"title": payload["candidate"]["title"], "subtitle": "A caller gets one response.",
+                               "introduction": [f"A caller receives a fixed message in revision {self.opening_edits}.",
+                                                "The function itself chooses the greeting."]})
+        if payload.get("editStage") == "followup" and "findings" in payload:
+            self.chapter_edits += 1
+            return json.dumps(change_paragraph("The caller receives the fixed string returned by the function."))
+        if "Independently review this final candidate" not in user:
+            return super().complete(system, user, max_tokens)
+        public = json.loads(self.public_path.read_bytes())
+        assert public["status"] != "complete" and not public["introduction"]
+        assert all(row["status"] == "planned" and "sections" not in row for row in public["chapters"])
+        candidate = payload["candidate"]
+        is_opening = "introduction" in candidate
+        self.reads.append((is_opening, bool(payload["correction"])))
+        if is_opening and (self.reject_every_opening or not self.opening_edits):
+            return json.dumps({"findings": ["Explain the caller's result before discussing the code."]})
+        if not is_opening and not self.invalid_chapter_approval_returned:
+            self.invalid_chapter_approval_returned = True
+            return json.dumps({"findings": [], "checks": []})
+        if not is_opening and not self.chapter_edits:
+            return json.dumps({"findings": ["Explain who receives the string returned by the function."]})
+        text = candidate["introduction"][0] if is_opening else candidate["sections"][0]["blocks"][0]["text"]
+        return json.dumps({"findings": [], "checks": [
+            {"criterion": name, "passage": text, "reason": "This sentence describes the actual fixed greeting.",
+             **({"evidenceId": "source-1-2"} if sourced else {})}
+            for name, sourced in payload["requiredChecks"].items()
+        ]})
+
+
+class EditionSignoffTests(unittest.TestCase):
+    def test_revises_then_checks_exact_candidate_and_keeps_intermediate_prose_private(self):
+        with tempfile.TemporaryDirectory() as temp, patch("live_book.RepositoryEvidence", return_value=Evidence()):
+            root = Path(temp)
+            public = root / "owner/project".encode().hex() / "book.json"
+            model = SignoffModel(public)
+            run = CurrentRun(root, root, model, 6)
+            self.assertEqual(run.execute(), 75)
+            self.assertEqual(run.book["resumeReason"], "work_slice")
+            self.assertIn("revision 1", run.book["introduction"][0])
+            self.assertEqual(json.loads(public.read_bytes())["introduction"], [])
+            resumed = CurrentRun(root, root, model, 15)
+            self.assertEqual(resumed.execute(), 0)
+            self.assertEqual(model.opening_edits, 1)
+            self.assertEqual(model.chapter_edits, 1)
+            self.assertEqual(resumed.book["editorialReview"]["revisions"], 2)
+            self.assertTrue(signed_edition(resumed.book, resumed.state))
+            self.assertEqual(json.loads(public.read_bytes()), resumed.book)
+            self.assertIn((False, True), model.reads)
+            resumed.book["introduction"][0] = "This appeared after sign-off."
+            self.assertFalse(signed_edition(resumed.book, resumed.state))
+
+    def test_persistent_findings_pause_without_a_public_draft_or_approval(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              patch("live_book.RepositoryEvidence", return_value=Evidence()),
+              patch("live_book.MAX_SIGNOFF_REVISIONS", 1)):
+            root = Path(temp)
+            public = root / "owner/project".encode().hex() / "book.json"
+            model = SignoffModel(public, reject_every_opening=True)
+            run = CurrentRun(root, root, model, 15)
+            self.assertEqual(run.execute(), 75)
+            self.assertIn("after 1 revisions", run.book["activity"]["detail"])
+            self.assertFalse(signed_edition(run.book, run.state))
+            self.assertEqual(json.loads(public.read_bytes())["introduction"], [])
+            self.assertEqual(run.state["signoff"]["units"]["opening"]["revisions"], 1)
 
 
 if __name__ == "__main__":

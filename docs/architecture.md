@@ -30,9 +30,15 @@ The native scanner excludes symbolic links, Git submodules and unsupported speci
 
 Atlas generation works without an AI API key. With the book worker enabled, a pinned snapshot enters a durable book queue. The writer starts with the project's purpose and draws a small map of the main responsibilities. A separate source review checks each responsibility and handoff before the map can guide the outline. The first chapter explains the whole project in plain language. When one main route fits, the diagram follows it and the prose explains the other branches. Later chapters walk through the important inputs, decisions, outputs, and short source excerpts. A short example can illustrate a specific idea.
 
-The worker checks source links and reviews the content before generating optional art. Repairs are bounded and resumable. Provider failures have explicit retry states, and a published atlas stays available while its book is pending or stopped.
-
 The default direct provider integration is MiniMax; a configured authenticated text proxy is also supported. Images use a separate image credential when a text proxy is used. Network availability, model access, provider cost and generated quality belong to the operator. Tests use controlled provider responses and do not demonstrate a live provider account's behavior.
+
+### Editorial sign-off
+
+Draft prose stays in a private checkpoint. Readers can follow progress while the atlas stays available. A replacement on the same source snapshot keeps the published edition available during review.
+
+A separate editorial pass checks the opening and each chapter. Approval requires a quote from the current draft for each criterion, plus a pinned excerpt for checks that require source evidence. Findings send the affected text back for targeted revision. A change to the text or its reading context triggers another review. The worker revalidates the book's excerpts against the pinned snapshot before making the approved edition available.
+
+The worker saves review and repair progress between work slices. If it reaches the repair limit with open findings, it pauses with the draft saved. Provider failures use the worker's retry policy.
 
 ## Reader data
 

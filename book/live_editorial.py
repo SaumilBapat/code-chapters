@@ -5,6 +5,11 @@ import re
 
 MAX_CHAPTERS = 100
 MARKDOWN_LINK = re.compile(r"\[[^\]\r\n]+\]\(")
+OPENING_MARKUP = re.compile(
+    r"[\r\n\t`]|https?://|www\.|^\s*(?:[#>-]|[*+]\s|\d+[.)]\s)"
+    r"|(?<!\w)[*_][^\s*_][^*_\r\n]*[*_](?!\w)|\*\*|__|<[^>]+>",
+    re.IGNORECASE,
+)
 
 
 WRITER = """Teach a smart young reader who knows a little code and has never seen this project.
@@ -36,9 +41,11 @@ MAP_FORMAT = """Build a small map of the project before planning chapters. Inves
 it, the task it helps with, and what work it hands off to something else. Read documentation
 for context, then read the implementation to confirm the important jobs and handoffs.
 Use find, neighbors, grep and read to move from a name or relationship to the real lines.
-Choose a few big jobs, usually 3–6 for an application and one when that is enough. Keep
-internal helpers in the deeper explanation. Put the reader's main route in reading order
-and add an optional branch when it changes what the reader gets. Name each box in 2–4
+Choose the few jobs needed to explain how someone gets a useful result, usually 3–6 for
+an application and one when that is enough. Start the route where the main request or input
+arrives and end where its useful result is delivered. Keep internal helpers and secondary
+paths in the deeper explanation. Add a separate branch when it materially changes what
+the reader gets. Name each box in 2–4
 ordinary words. Point each arrow from the sender to the receiver of the thing named on
 that arrow. Explain it from supplied evidence. Use short labels such as "pinned source tree"
 or "published repository map". Keep explanations in the
@@ -61,7 +68,11 @@ Titles must fit within 80 characters, responsibilities within 400, and arrow lab
 85. Prefer labels under 36 characters. Use evidence IDs from the exact excerpts, one to five
 for each box and arrow.
 Check the main map before opening a deeper research question. An index match by itself
-does not prove what runs at runtime."""
+does not prove what runs at runtime. If given a previous map and review findings, resolve
+each finding against exact source lines. Replace a false arrow with the true sender,
+receiver and thing they pass, or remove it if no such handoff exists. Put the matching
+source IDs on the changed jobs and arrows, and rebuild mainRoute if an arrow changed.
+Keep reviewed jobs and handoffs that still hold."""
 
 
 MAP_REVIEW_FORMAT = """Independently check this proposed system map before it can guide the book.
@@ -160,6 +171,58 @@ Use up to four findings per chapter or opening. Review the opening only when rev
 is true. Flag inline URLs and Markdown links in the opening. Give two or three plain replacement
 paragraphs if needed. On a follow-up check whether
 earlier issues still apply to the current text. Keep the existing order where it works."""
+
+
+SIGNOFF_FORMAT = """Independently review this final candidate for one opening or chapter. Judge
+the text as it stands. Use the book's reading order and system map for context. Use only
+the candidate's prose and supplied pinned source to approve it. You may ask for more
+exact source with {"requests":[...]}. Check each named criterion in the context. A title,
+file name, citation label, or assertion that the prose is clear is insufficient evidence.
+For an opening, look for a concrete person and task, what the project gives them, and a
+short, plain route through its main jobs. For a chapter, check how it connects to those
+jobs and teaches a decision or change, including what goes in and what comes out when
+applicable. Check claims and handoffs against the code. Point out unsupported leaps,
+undefined terms, contradictions, and places a reader has to supply a missing connection.
+An example is optional. Review the writing as an editor without claiming to have tested
+it with readers or executed the source.
+
+If any criterion materially fails, return only {"findings":["specific fix and where it belongs"]}.
+Give up to six distinct actionable findings. Include the actual missing step or line of
+reasoning and why it matters, with the relevant source when known. If every criterion
+passes, return {"findings":[],"checks":[{"criterion":"exact required name",
+"passage":"verbatim phrase from one candidate prose passage",
+"reason":"what that phrase establishes for this criterion",
+"evidenceId":"exact eligible source ID, required when marked"}]}.
+Supply exactly one check for every required criterion. Quote a meaningful contiguous
+phrase of at most 400 characters. Each reason must explain this passage and criterion.
+For source-required checks, identify what the cited lines establish. Omit evidenceId when
+the criterion does not need source evidence."""
+
+
+SIGNOFF_DRAFT_GUIDANCE = """Draft the chapter for an independent editorial sign-off. State the
+reader's question and give a useful answer early. The overview usually needs 150–350 prose
+words for purpose, scope, payoff, and the main route. A deeper chapter usually needs 200–700
+words when the mechanism warrants it. Follow the input through its important decisions or
+changes to the output, and explain how the result reaches its next caller or reader. Keep
+the overview focused on what each job does and how the reader goes deeper. Explain key
+diagnostics and alternate behavior in the chapter about the relevant job. Use as much prose
+as the idea needs. Keep the recap short and carry a useful question into the next chapter.
+Choose distinct, short code windows that directly teach each claim. Describe the relevant
+line and its consequence beside the excerpt. Use a visual only when seeing the relationships
+advances the explanation. Make the prose establish purpose, scope, payoff, responsibility,
+mechanism, source support, continuity, and the point of any visual that appears."""
+
+
+OPENING_REVISION_FORMAT = """Revise the book's opening to resolve the supplied editorial findings.
+Use only the project map, reading order, candidate opening, and exact source in the
+context. If necessary, request more pinned source with {"requests":[...]}. Keep the
+opening short enough to read before choosing a chapter. Start with who needs the project,
+what they are trying to do, and what result it gives them. Explain the next main steps
+in ordinary words and set an honest boundary. Keep the title and subtitle when they
+already fit. Change the exact passages that caused each finding. Place evidence links
+in the chapters. Return only {"title":"...","subtitle":"...","introduction":["short plain
+paragraph","short plain paragraph"]}. Use two or three paragraphs and plain text without
+links, headings, lists or code formatting."""
 
 
 COLD_READ_FORMAT = """You are a new reader who can code a little. The JSON has only what the opening
@@ -491,6 +554,50 @@ def review(value, chapter_ids, *, plain_opening=False):
     if findings.keys() != chapter_ids:
         raise Rejected("Review must cover every supplied chapter, including passes")
     return {"opening": {"issues": issues, "introduction": intro}, "chapters": findings}
+
+
+def signoff(value, required, passages, source_ids):
+    if not isinstance(value, dict):
+        raise Rejected("Expected a sign-off result object")
+    findings = list(dict.fromkeys(string(row, 1000) for row in items(value.get("findings"), 0, 6)))
+    if findings:
+        return {"findings": findings, "checks": []}
+    if not required:
+        raise Rejected("Sign-off needs at least one required criterion")
+
+    checks = {}
+    candidates = tuple(passages)
+    eligible_sources = set(source_ids)
+    for row in items(value.get("checks"), len(required), len(required)):
+        if not isinstance(row, dict):
+            raise Rejected("Expected a sign-off check object")
+        criterion = string(row.get("criterion"), 120)
+        if criterion not in required or criterion in checks:
+            raise Rejected("Approval needs exactly one check for each required criterion")
+        passage = string(row.get("passage"), 400)
+        if len(passage) < 12 or not any(passage in candidate for candidate in candidates):
+            raise Rejected("Each check must quote a meaningful exact phrase from one candidate passage")
+        check = {"criterion": criterion, "passage": passage, "reason": string(row.get("reason"), 400)}
+        key = row.get("evidenceId")
+        if required[criterion] or key is not None:
+            if not isinstance(key, str) or key not in eligible_sources:
+                raise Rejected("Each source check must cite an eligible pinned source ID")
+            check["evidenceId"] = key
+        checks[criterion] = check
+
+    return {"findings": [], "checks": [checks[criterion] for criterion in required]}
+
+
+def opening_revision(value):
+    if not isinstance(value, dict):
+        raise Rejected("Expected an opening revision object")
+    title = string(value.get("title"), 110)
+    subtitle = string(value.get("subtitle"), 280)
+    paragraphs = introduction_paragraphs(value.get("introduction"), 2, 1500, plain=True)
+    for text in (title, subtitle, *paragraphs):
+        if OPENING_MARKUP.search(text) or MARKDOWN_LINK.search(text):
+            raise Rejected("Use plain prose in the revised title, subtitle, and introduction")
+    return {"title": title, "subtitle": subtitle, "introduction": paragraphs}
 
 
 def cold_read(value, passages):

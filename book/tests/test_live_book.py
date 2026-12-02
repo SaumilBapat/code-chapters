@@ -24,6 +24,11 @@ COVER = {"prompt": "A small greeting sent from a terminal", "alt": "A greeting",
 class Run(ArchitectureRun):
     """Build pre-map checkpoint fixtures for the legacy resume and repair tests."""
 
+    def load(self):
+        super().load()
+        if self.book.get("algorithm") == "live-book-v16":
+            self.book["algorithm"] = "live-book-v14"
+
     def map_architecture(self, primer):
         pass
 

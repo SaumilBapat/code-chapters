@@ -16,7 +16,8 @@ from live_provider import MiniMax, ProviderError
 from repository_evidence import RepositoryEvidence
 
 
-ALGORITHM = "live-book-v15"
+ALGORITHM = "live-book-v16"
+LEGACY_REVIEW_ALGORITHM = "live-book-v15"
 TEXT_MODEL = "MiniMax-M3.1-Flash"
 IMAGE_MODEL = "MiniMax-H3-Image"
 MAX_REQUESTS = 32
@@ -26,6 +27,8 @@ PRIVATE_LIMIT = 32 * 1024 * 1024
 BOOK_CHAPTER_BYTES = 7_500_000
 MAX_SINGLE_CHAPTER_BYTES = 200_000
 MAX_ARCHITECTURE_REVIEW_PASSES = 4
+MAX_SIGNOFF_MAP_REVISIONS = 8
+MAX_SIGNOFF_REVISIONS = 6
 MAX_CHAPTER_REPAIR_PASSES = 30
 READER_CITATION_NOTE = "The automated reader and judge could not identify a passage supporting the reader's answer."
 
@@ -54,6 +57,115 @@ def now():
 
 def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def content_hash(value):
+    return hashlib.sha256(encode(value)).hexdigest()
+
+
+def opening_content(book):
+    return {key: book[key] for key in ("title", "subtitle", "introduction", "cover") if key in book}
+
+
+def chapter_content(chapter):
+    return {key: value for key, value in chapter.items() if key not in ("revision", "status")}
+
+
+def proof_passages(value):
+    if isinstance(value, list):
+        for part in value:
+            yield from proof_passages(part)
+    elif isinstance(value, dict):
+        for key, part in value.items():
+            if key in ("introduction", "summary", "opener", "text", "items", "question",
+                       "explanation", "outcome", "answer", "recap", "caption"):
+                yield from proof_passages(part)
+            elif key in ("sections", "blocks", "steps", "nodes", "edges", "definitions", "cover", "illustration"):
+                yield from proof_passages(part)
+    elif isinstance(value, str):
+        yield value
+
+
+def source_records(value):
+    if isinstance(value, list):
+        for part in value:
+            yield from source_records(part)
+    elif isinstance(value, dict):
+        if {"excerpt", "path", "startLine", "endLine"} <= value.keys():
+            yield value
+        for part in value.values():
+            yield from source_records(part)
+
+
+def edition_digest(book):
+    identity = [book[key] for key in ("runId", "sourceRepository", "sourceCommit", "snapshotSha256")]
+    return content_hash([identity, opening_content(book), [chapter_content(row) for row in book["chapters"]]])
+
+
+def reader_journey(book, brief, architecture, position):
+    chapters = book["chapters"]
+    journey = {"chapterNumber": position + 1, "chapterCount": len(chapters)}
+    if architecture:
+        journey["mapPartIds"] = brief["chapters"][position]["mapPartIds"]
+    elif brief.get("example"):
+        journey["bookExample"] = brief["example"]
+    if position:
+        previous = chapters[position - 1]
+        journey["previous"] = {"question": previous["question"], "result": previous.get("recap")}
+    if position + 1 < len(chapters):
+        following = chapters[position + 1]
+        journey["next"] = {"question": following["question"], "goal": following["summary"]}
+    return journey
+
+
+def signoff_requirements(chapter):
+    if chapter is None:
+        return {"purpose": False, "payoff": False, "scope": True}
+    required = {"job": False, "mechanism": True, "source": True, "continuity": False}
+    if any(block["type"] == "diagram" for section in chapter["sections"] for block in section["blocks"]):
+        required["visual"] = True
+    return required
+
+
+def signoff_reading_context(book, state, position):
+    if position is None:
+        return None, {"firstChapter": book["chapters"][0]["question"]}
+    return book["introduction"], reader_journey(book, state["brief"], state["architectureMap"], position)
+
+
+def signoff_passages(candidate, chapter):
+    return list(proof_passages(candidate)) if chapter is not None else candidate["introduction"]
+
+
+def valid_signoff_receipt(unit, candidate, chapter, context_sha, evidence):
+    receipt = unit.get("approval", {})
+    if (unit.get("findings") or receipt.get("contentSha256") != content_hash(candidate)
+            or receipt.get("contextSha256") != context_sha):
+        return False
+    try:
+        editorial.signoff({"findings": [], "checks": receipt.get("checks")}, signoff_requirements(chapter),
+                          signoff_passages(candidate, chapter), evidence)
+    except editorial.Rejected:
+        return False
+    return True
+
+
+def signed_edition(book, state):
+    approval = book.get("editionSignoff", {})
+    reviews = state.get("signoff", {}).get("units", {})
+    chapters = book["chapters"]
+    if (not chapters or approval.get("sha256") != edition_digest(book)
+            or approval.get("chaptersChecked") != len(chapters)):
+        return False
+    for position in [None, *range(len(chapters))]:
+        chapter = chapters[position] if position is not None else None
+        key = "chapter:" + chapter["id"] if chapter is not None else "opening"
+        candidate = chapter_content(chapter) if chapter is not None else opening_content(book)
+        opening, context = signoff_reading_context(book, state, position)
+        context_sha = content_hash([opening, context, state["architectureMap"]])
+        if not valid_signoff_receipt(reviews.get(key, {}), candidate, chapter, context_sha, state["evidence"]):
+            return False
+    return True
 
 
 def atomic(path, data, mode=0o644):
@@ -198,6 +310,10 @@ class Run:
     def architecture(self):
         return self.state.get("architectureMap")
 
+    @property
+    def requires_signoff(self):
+        return self.book.get("algorithm") == ALGORITHM
+
     def load(self):
         state = json.loads(self.checkpoint_path.read_bytes()) if self.checkpoint_path.exists() and not self.new_run else None
         if state:
@@ -226,18 +342,45 @@ class Run:
         if resume_reason is not None:
             self.book["resumeReason"] = resume_reason
         self.book["revision"] += 1
-        self.book.update(status=status, updatedAt=now(), algorithm=ALGORITHM)
+        self.book.update(status=status, updatedAt=now())
         event = {"label": label, "detail": detail, "at": self.book["updatedAt"]}
         self.book["activity"] = event
         self.book["history"] = [event] + self.book["history"][:35]
-        public = encode(self.book) + b"\n"
+        visible = self.public_book()
+        public = encode(visible) + b"\n" if visible is not None else None
         private = encode(self.state) + b"\n"
-        if len(public) > PUBLIC_LIMIT or len(private) > PRIVATE_LIMIT:
+        if (public is not None and len(public) > PUBLIC_LIMIT) or len(private) > PRIVATE_LIMIT:
             raise ValueError("Live book exceeds the document byte limit")
         # Checkpoint first; after interruption the next writer republishes the newer revision.
         atomic(self.checkpoint_path, private, mode=0o600)
-        atomic(self.public_path, public)
+        if public is not None:
+            atomic(self.public_path, public)
         print(f'{self.book["revision"]:03d} {status} {label} | {detail}', flush=True)
+
+    def public_book(self):
+        if not self.requires_signoff:
+            return self.book
+        if self.book["status"] == "complete":
+            if not signed_edition(self.book, self.state):
+                raise ValueError("A new edition cannot be published without current sign-off")
+            return self.book
+        if self.public_path.is_file():
+            previous = json.loads(self.public_path.read_bytes())
+            same_source = all(previous.get(key) == self.book[key]
+                              for key in ("sourceRepository", "sourceCommit", "snapshotSha256"))
+            if previous.get("status") == "complete" and same_source:
+                if previous.get("runId") != self.book["runId"]:
+                    return None
+                if (previous.get("algorithm") == ALGORITHM
+                        and previous.get("editionSignoff", {}).get("sha256") == edition_digest(previous)):
+                    return None
+        hidden = ("subtitle", "cover", "editorialReview", "editionSignoff")
+        visible = {key: value for key, value in self.book.items() if key not in hidden}
+        visible.update(title=self.repo.meta["name"], introduction=[], chapters=[
+            {"id": row["id"], "title": row["title"], "depth": row["depth"], "status": "planned", "revision": 0}
+            for row in self.book["chapters"]
+        ])
+        return visible
 
     def progress_digest(self):
         work = {key: value for key, value in self.state.items() if key not in ("book", "decisions")}
@@ -426,9 +569,10 @@ class Run:
         self.state.pop("architectureApproval", None)
         if self.state.pop("architectureReviewed", False):
             self.state.pop("architectureReviewPasses", None)
+        limit = MAX_SIGNOFF_MAP_REVISIONS if self.requires_signoff else MAX_ARCHITECTURE_REVIEW_PASSES
         while True:
             pass_count = self.state.get("architectureReviewPasses", 0)
-            if pass_count >= MAX_ARCHITECTURE_REVIEW_PASSES:
+            if pass_count >= limit:
                 raise DraftRejected(f"Architecture map still has source findings after {pass_count} reviews")
             findings = self.state.get("architectureFindings", [])
             if not self.architecture or findings:
@@ -517,22 +661,7 @@ class Run:
 
     def reader_journey(self, position):
         """Give each writing pass its place in the book and neighboring reader questions."""
-        chapters = self.book["chapters"]
-        journey = {
-            "chapterNumber": position + 1,
-            "chapterCount": len(chapters),
-        }
-        if self.architecture:
-            journey["mapPartIds"] = self.state["brief"]["chapters"][position]["mapPartIds"]
-        elif self.state["brief"].get("example"):
-            journey["bookExample"] = self.state["brief"]["example"]
-        if position:
-            previous = chapters[position - 1]
-            journey["previous"] = {"question": previous["question"], "result": previous.get("recap")}
-        if position + 1 < len(chapters):
-            following = chapters[position + 1]
-            journey["next"] = {"question": following["question"], "goal": following["summary"]}
-        return journey
+        return reader_journey(self.book, self.state["brief"], self.architecture, position)
 
     def plan_lesson(self, position, primer, exercise_issue=None, repair_attempt=None):
         brief = self.state["brief"]
@@ -578,8 +707,43 @@ class Run:
             used.update({key: self.evidence[key] for key in trace_evidence_ids(plan)})
         for chapter in self.book["chapters"]:
             used.update({record["id"]: self.evidence[record["id"]] for record in chapter.get("evidence", [])})
+        for unit in self.state.get("signoff", {}).get("units", {}).values():
+            used.update(context_evidence(unit.get("research", []), self.evidence))
+            for check in unit.get("approval", {}).get("checks", []):
+                if key := check.get("evidenceId"):
+                    used[key] = self.evidence[key]
         for key in self.evidence.keys() - used.keys():
             del self.evidence[key]
+
+    def check_chapter_presentation(self, chapter, position):
+        excerpts = []
+        for section in chapter["sections"]:
+            for block in section["blocks"]:
+                if block["type"] == "source":
+                    excerpts.append(block)
+                elif block["type"] == "walkthrough":
+                    excerpts.extend(step["source"] for step in block["steps"] if "code" in step)
+        if any(row["endLine"] - row["startLine"] >= 24 for row in excerpts):
+            raise editorial.Rejected("Show code in small windows of at most 24 lines")
+        overview = position == 0 and len(self.book["chapters"]) > 1
+        if overview and len(excerpts) > 2:
+            raise editorial.Rejected("Use at most two short code windows in the overview")
+        if not self.requires_signoff:
+            return
+        if any(editorial.MARKDOWN_LINK.search(text) for text in proof_passages(chapter)):
+            raise editorial.Rejected("Use evidence IDs and source blocks instead of inline Markdown links")
+        if position == 0:
+            first = chapter["sections"][0]["blocks"]
+            diagram = overview_diagram(self.architecture)
+            if first[0]["type"] != "paragraph" or (diagram is not None and first[1:2] != [diagram]):
+                raise editorial.Rejected("Keep the plain introduction and reviewed map at the top of the overview")
+        ranges = sorted((row["path"], row["startLine"], row["endLine"]) for row in excerpts)
+        if any(path == previous_path and start <= previous_end
+               for (previous_path, _, previous_end), (path, start, _) in zip(ranges, ranges[1:])):
+            raise editorial.Rejected("Show distinct code windows without repeating the same lines")
+        word_limit = 550 if overview else 1000
+        if sum(len(text.split()) for text in proof_passages(chapter)) > word_limit:
+            raise editorial.Rejected(f"Keep this chapter below {word_limit} words of teaching prose")
 
     def write(self, chapter, position, primer, issues=None, edit_log="edits"):
         key, title = chapter["id"], chapter["title"]
@@ -633,22 +797,15 @@ class Run:
             result = editorial.chapter(value, context_evidence([payload, past], self.evidence),
                                        chapter["depth"], bool(self.evidence))
             if self.architecture:
-                excerpts = []
-                for section in result["sections"]:
-                    for block in section["blocks"]:
-                        if block["type"] == "source":
-                            excerpts.append(block)
-                        elif block["type"] == "walkthrough":
-                            excerpts.extend(step["source"] for step in block["steps"] if "code" in step)
-                if any(row["endLine"] - row["startLine"] >= 24 for row in excerpts):
-                    raise editorial.Rejected("Show code in small windows of at most 24 lines")
-                if position == 0 and len(brief["chapters"]) > 1 and len(excerpts) > 2:
-                    raise editorial.Rejected("Use at most two short code windows in the overview")
+                self.check_chapter_presentation(result, position)
             if len(encode(result)) > chapter_limit:
                 raise editorial.Rejected("This chapter exceeds its JSON size budget. Keep the key excerpts and shorten repeats.")
             return result
 
-        result = self.draft(editorial.RESEARCH + "\n" + editorial.CHAPTER_FORMAT, payload, past, title, validate, 10500)
+        instructions = editorial.RESEARCH + "\n" + editorial.CHAPTER_FORMAT
+        if self.requires_signoff:
+            instructions += "\n" + editorial.SIGNOFF_DRAFT_GUIDANCE
+        result = self.draft(instructions, payload, past, title, validate, 10500)
         illustration = result.pop("illustration")
         self.state["data"][key] = {"recap": result["recap"], "definitions": result["definitions"],
                                    "evidenceIds": [row["id"] for row in result["evidence"]]}
@@ -756,7 +913,11 @@ class Run:
         def validate(value):
             if self.architecture and editorial.MARKDOWN_LINK.search(encode(value).decode()):
                 raise editorial.Rejected("Use evidence IDs and source blocks instead of inline Markdown links")
-            return editorial.edit_sections(value, chapter["sections"]), editorial.chapter_question_edit(value)
+            sections = editorial.edit_sections(value, chapter["sections"])
+            question = editorial.chapter_question_edit(value)
+            if sections is not None and self.requires_signoff:
+                self.check_chapter_presentation({**chapter, "sections": sections, "question": question or chapter["question"]}, position)
+            return sections, question
 
         try:
             sections, question = self.draft(
@@ -884,7 +1045,7 @@ class Run:
     def feedback_notes(self):
         if self.reader_feedback is None:
             return {}
-        if "editor" not in self.state or not self.state["editor"]:
+        if not self.state.get("editor") and not (self.requires_signoff and self.book.get("editionSignoff")):
             raise ValueError("Reader feedback requires a reviewed book")
         if not isinstance(self.reader_feedback, dict) or not 1 <= len(self.reader_feedback) <= 3:
             raise ValueError("Reader feedback names one to three chapter IDs")
@@ -1090,6 +1251,117 @@ class Run:
             self.state["artDone"].append(key)
             self.snapshot("Illustration ready", chapter["title"] if chapter else "Book cover")
 
+    def signoff_context(self, position):
+        current = self.book["chapters"][position] if position is not None else None
+        required = signoff_requirements(current)
+        opening, adjacent = signoff_reading_context(self.book, self.state, position)
+        if position is None:
+            candidate = opening_content(self.book)
+            sources = {key: editorial.source_block(self.evidence[key])
+                       for key in architecture_evidence_ids(self.architecture)}
+        else:
+            candidate = chapter_content(current)
+            _, sources = review_chapters([current])
+            for key in architecture_evidence_ids(self.architecture):
+                sources.setdefault(key, editorial.source_block(self.evidence[key]))
+        payload = {"candidate": candidate, "requiredChecks": required, "citedSources": sources,
+                   "architectureMap": self.architecture, "readingContext": adjacent}
+        if position is not None:
+            payload["bookOpening"] = opening
+        return payload
+
+    def revise_for_signoff(self, position, context, findings, primer):
+        if position is not None:
+            self.revise_passages(self.book["chapters"][position], position, primer, findings, "signoffEdits")
+            return
+        current = context["candidate"]
+
+        def validate(value):
+            revised = editorial.opening_revision(value)
+            if all(current.get(key) == value for key, value in revised.items()):
+                raise editorial.Rejected("Address the findings by changing the opening")
+            return revised
+
+        self.snapshot("Revising the opening", "Addressing findings before asking for sign-off again")
+        revised = self.draft(editorial.RESEARCH + "\n" + editorial.OPENING_REVISION_FORMAT,
+                             {**context, "findings": findings}, [], "Opening revision", validate, 4200)
+        self.book.update(revised)
+        self.state["brief"].update(revised)
+
+    def signoff_unit(self, position, primer):
+        chapter = self.book["chapters"][position] if position is not None else None
+        label = chapter["title"] if chapter else "the opening"
+        key = "chapter:" + chapter["id"] if chapter else "opening"
+        unit = self.state.setdefault("signoff", {}).setdefault("units", {}).setdefault(key, {"revisions": 0})
+        while True:
+            context = self.signoff_context(position)
+            candidate = context["candidate"]
+            content_sha = content_hash(candidate)
+            context_sha = content_hash([context.get("bookOpening"), context["readingContext"], self.architecture])
+            if valid_signoff_receipt(unit, candidate, chapter, context_sha, self.evidence):
+                return False
+            unit.pop("approval", None)
+            findings = unit.get("findings", [])
+            if findings:
+                if unit["reviewedSha256"] == content_sha:
+                    if unit["revisions"] >= MAX_SIGNOFF_REVISIONS:
+                        raise DraftRejected(f"Editorial sign-off still needs changes in {label} after {unit['revisions']} revisions")
+                    self.revise_for_signoff(position, context, findings, primer)
+                    if content_sha == content_hash(opening_content(self.book) if chapter is None else chapter_content(chapter)):
+                        raise DraftRejected(f"The revision made no change to {label}")
+                unit["revisions"] += 1
+                unit.pop("findings")
+                unit["earlierFindings"] = findings
+                self.snapshot("Revision saved for review", label)
+                continue
+            past = unit.setdefault("research", [])
+            passages = signoff_passages(candidate, chapter)
+
+            def validate(value):
+                cited = context_evidence([past], self.evidence)
+                return editorial.signoff(value, context["requiredChecks"], passages,
+                                         context["citedSources"].keys() | cited.keys())
+
+            self.snapshot("Checking for editorial sign-off", label)
+            result = self.draft(editorial.RESEARCH + "\n" + editorial.SIGNOFF_FORMAT,
+                                {**context, "earlierFindings": unit.get("earlierFindings", [])}, past,
+                                f"Editorial sign-off for {label}", validate, 6400)
+            unit.pop("research", None)
+            if result["findings"]:
+                unit.update(findings=result["findings"], reviewedSha256=content_sha)
+                self.snapshot("Editorial changes requested", label + " · returning to the writer")
+                continue
+            unit["approval"] = {"contentSha256": content_sha, "contextSha256": context_sha,
+                                "checks": result["checks"]}
+            self.snapshot("Editorial sign-off recorded", label)
+            return True
+
+    def approve_edition(self, primer):
+        chapters = self.book["chapters"]
+        # Later revisions can affect the reading order around an already checked chapter.
+        # Sweep until a whole pass finds every receipt still current.
+        positions = [None, *range(len(chapters))]
+        while any([self.signoff_unit(position, primer) for position in positions]):
+            pass
+        units = self.state["signoff"]["units"]
+        proof_ids = {check["evidenceId"] for unit in units.values()
+                     for check in unit["approval"]["checks"] if "evidenceId" in check}
+        receipts = [editorial.source_block(self.evidence[key]) for key in proof_ids]
+        for position, chapter in enumerate(chapters):
+            try:
+                self.check_chapter_presentation(chapter, position)
+            except editorial.Rejected as exc:
+                raise DraftRejected(str(exc)) from exc
+        for record in source_records([*chapters, *receipts]):
+            anchor = self.repo.anchor(record["path"], record["startLine"], record["endLine"])
+            if not anchor or any(record.get(field) != value for field, value in editorial.source_block(anchor).items()):
+                raise DraftRejected("One of the guide's source excerpts no longer matches the pinned version")
+        self.book["editorialReview"] = {"openingIssues": 0, "chaptersReviewed": len(chapters), "remainingIssues": [],
+                                        "revisions": sum(unit["revisions"] for unit in units.values())}
+        self.book["editionSignoff"] = {"sha256": edition_digest(self.book), "chaptersChecked": len(chapters)}
+        if not signed_edition(self.book, self.state):
+            raise DraftRejected("Editorial approval is missing or applies to a different edition")
+
     def write_and_review(self, primer):
         if not self.state["brief"]:
             self.map_architecture(primer)
@@ -1107,6 +1379,8 @@ class Run:
                     self.images(cover_only=True)
             if not self.architecture and not self.pilot and not self.state.get("initialLessonChecksDone"):
                 self.check_lesson(chapter, position, primer, "lessonRepairs")
+        if self.requires_signoff:
+            return
         if not self.architecture and not self.state.get("initialLessonChecksDone"):
             self.state["initialLessonChecksDone"] = True
             self.snapshot("First pass of chapter checks finished", "Reviewing the book as a whole")
@@ -1122,6 +1396,50 @@ class Run:
             for position, chapter in enumerate(self.book["chapters"]):
                 self.check_lesson(chapter, position, primer)
 
+    def prepare_signoff_review(self):
+        notes = self.feedback_notes()
+        seen = self.state.setdefault("readerFeedback", []) if notes else []
+        if self.review_existing and not self.state.get("signoffRecheck"):
+            self.state.pop("signoff", None)
+            self.state["signoffRecheck"] = True
+            self.snapshot("Rechecking the signed edition", "The last approved guide stays available during review")
+        if notes and notes not in seen:
+            units = self.state.setdefault("signoff", {}).setdefault("units", {})
+            for chapter in self.book["chapters"]:
+                if chapter["id"] in notes:
+                    unit = units.setdefault("chapter:" + chapter["id"], {"revisions": 0})
+                    pending = unit.get("findings", [])
+                    unit.update(revisions=unit["revisions"] if pending else 0,
+                                findings=list(dict.fromkeys(pending + notes[chapter["id"]])),
+                                reviewedSha256=content_hash(chapter_content(chapter)))
+                    unit.pop("approval", None)
+            seen.append(notes)
+            self.snapshot("Reader feedback received", f"Returning {len(notes)} chapters to the editorial loop")
+
+    def execute_signed(self, initial_progress):
+        if self.book["status"] == "complete" and signed_edition(self.book, self.state):
+            atomic(self.public_path, encode(self.book) + b"\n")
+            return 0
+        self.snapshot("Indexing repository evidence", "Preparing the pinned source map")
+        try:
+            primer = self.primer()
+            self.write_and_review(primer)
+            self.images()
+            self.approve_edition(primer)
+        except WorkSlice as exc:
+            if self.progress_digest() != initial_progress:
+                self.snapshot("Writing will continue", str(exc), status="paused", resume_reason="work_slice")
+            else:
+                self.snapshot("Book paused", "The last writing session could not advance the draft.", status="paused")
+            return 75
+        except (Paused, ProviderError, KeyboardInterrupt) as exc:
+            detail = "The run can resume from its saved work." if isinstance(exc, KeyboardInterrupt) else str(exc)[:360]
+            self.snapshot("Book paused", detail, status="paused")
+            return 75
+        self.state.pop("signoffRecheck", None)
+        self.snapshot("Book ready", "The opening, chapters, and pinned source passed editorial sign-off", status="complete")
+        return 0
+
     def execute(self):
         self.folder.mkdir(parents=True, exist_ok=True)
         (self.folder / "assets").mkdir(exist_ok=True)
@@ -1129,6 +1447,11 @@ class Run:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.load()
             initial_progress = self.progress_digest()
+            if self.requires_signoff:
+                if self.review_existing and not self.state["brief"]:
+                    raise ValueError("An existing author checkpoint is required for a book review")
+                self.prepare_signoff_review()
+                return self.execute_signed(initial_progress)
             repair_mode = not self.review_existing and (
                 self.repair_existing or self.state.get("repairOnly")
                 or (self.reader_feedback is not None and "reviewRepair" in self.state)
@@ -1138,9 +1461,10 @@ class Run:
             if self.review_existing and not self.state["brief"]:
                 raise ValueError("An existing author checkpoint is required for a book review")
             if (self.review_existing and self.book["status"] == "complete"
-                    and self.book.get("algorithm") != ALGORITHM):
+                    and self.state.get("legacyReviewAlgorithm", self.book.get("algorithm")) != LEGACY_REVIEW_ALGORITHM):
                 self.state["editor"] = None
                 self.state["edits"] = []
+                self.state["legacyReviewAlgorithm"] = LEGACY_REVIEW_ALGORITHM
                 for key in ("editorialProgress", "revisionReviewProgress", "rechecked", "activeReaderFindings",
                             "finalReview", "finalReviewProgress", "finalFixes", "reviewRepair", "repairOnly"):
                     self.state.pop(key, None)
