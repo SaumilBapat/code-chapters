@@ -730,8 +730,9 @@ class Run:
             raise editorial.Rejected("Use at most two short code windows in the overview")
         if not self.requires_signoff:
             return
-        if any(editorial.MARKDOWN_LINK.search(text) for text in proof_passages(chapter)):
-            raise editorial.Rejected("Use evidence IDs and source blocks instead of inline Markdown links")
+        if any(editorial.MARKDOWN_LINK.search(text) or editorial.LITERAL_CITATION.search(text)
+               for text in proof_passages(chapter)):
+            raise editorial.Rejected("Remove visible citation placeholders and links. Keep evidence IDs in structured citation fields.")
         if position == 0:
             first = chapter["sections"][0]["blocks"]
             diagram = overview_diagram(self.architecture)
@@ -1298,6 +1299,15 @@ class Run:
             candidate = context["candidate"]
             content_sha = content_hash(candidate)
             context_sha = content_hash([context.get("bookOpening"), context["readingContext"], self.architecture])
+            if not unit.get("findings"):
+                try:
+                    if chapter is None:
+                        editorial.opening_revision(candidate)
+                    else:
+                        self.check_chapter_presentation(chapter, position)
+                except editorial.Rejected as exc:
+                    unit.update(findings=[str(exc)], reviewedSha256=content_sha)
+                    self.snapshot("Draft checks requested a revision", label)
             if valid_signoff_receipt(unit, candidate, chapter, context_sha, self.evidence):
                 return False
             unit.pop("approval", None)

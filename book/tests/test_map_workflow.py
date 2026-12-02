@@ -202,7 +202,9 @@ class SignoffModel(Model):
         tiny = architecture()
         tiny["boxes"] = tiny["boxes"][1:]
         tiny["connections"] = []
-        super().__init__([tiny, map_approval(tiny), outline(tiny=True), chapter("The function returns a short greeting.")])
+        super().__init__([tiny, map_approval(tiny), outline(tiny=True),
+                          chapter("The function returns a short greeting. [Evidence: source-1-2]"),
+                          chapter("The function returns a short greeting.")])
         self.public_path = public_path
         self.reject_every_opening = reject_every_opening
         self.opening_edits = 0
@@ -249,9 +251,10 @@ class EditionSignoffTests(unittest.TestCase):
             root = Path(temp)
             public = root / "owner/project".encode().hex() / "book.json"
             model = SignoffModel(public)
-            run = CurrentRun(root, root, model, 6)
+            run = CurrentRun(root, root, model, 7)
             self.assertEqual(run.execute(), 75)
             self.assertEqual(run.book["resumeReason"], "work_slice")
+            self.assertIn("visible citation placeholders", run.state["decisions"][-1]["reason"])
             self.assertIn("revision 1", run.book["introduction"][0])
             self.assertEqual(json.loads(public.read_bytes())["introduction"], [])
             resumed = CurrentRun(root, root, model, 15)

@@ -5,6 +5,7 @@ import re
 
 MAX_CHAPTERS = 100
 MARKDOWN_LINK = re.compile(r"\[[^\]\r\n]+\]\(")
+LITERAL_CITATION = re.compile(r"\[(?:evidence|source|citation)\s*:|\bcrawl-source-[0-9a-f]{24}\b", re.IGNORECASE)
 OPENING_MARKUP = re.compile(
     r"[\r\n\t`]|https?://|www\.|^\s*(?:[#>-]|[*+]\s|\d+[.)]\s)"
     r"|(?<!\w)[*_][^\s*_][^*_\r\n]*[*_](?!\w)|\*\*|__|<[^>]+>",
@@ -181,7 +182,9 @@ file name, citation label, or assertion that the prose is clear is insufficient 
 For an opening, look for a concrete person and task, what the project gives them, and a
 short, plain route through its main jobs. For a chapter, check how it connects to those
 jobs and teaches a decision or change, including what goes in and what comes out when
-applicable. Check claims and handoffs against the code. Point out unsupported leaps,
+applicable. Check claims and handoffs against the code. Check that the prose around each
+diagram matches its visible boxes and arrows, including what questions it leaves for later.
+Point out unsupported leaps,
 undefined terms, contradictions, and places a reader has to supply a missing connection.
 An example is optional. Review the writing as an editor without claiming to have tested
 it with readers or executed the source.
@@ -210,7 +213,10 @@ as the idea needs. Keep the recap short and carry a useful question into the nex
 Choose distinct, short code windows that directly teach each claim. Describe the relevant
 line and its consequence beside the excerpt. Use a visual only when seeing the relationships
 advances the explanation. Make the prose establish purpose, scope, payoff, responsibility,
-mechanism, source support, continuity, and the point of any visual that appears."""
+mechanism, source support, continuity, and the point of any visual that appears. Put citations
+in evidenceIds or source blocks. Do not put evidence IDs, bracketed citation placeholders, or
+Markdown links in visible prose. Explain a diagram by its jobs and arrows so the text also
+works on a narrow screen."""
 
 
 OPENING_REVISION_FORMAT = """Revise the book's opening to resolve the supplied editorial findings.
@@ -329,7 +335,8 @@ def string(value, limit=2400):
 
 def introduction_paragraphs(value, minimum, limit, *, plain):
     paragraphs = [string(row, limit) for row in items(value, minimum, 4)]
-    if plain and any(MARKDOWN_LINK.search(row) or re.search(r"https?://", row, re.IGNORECASE) for row in paragraphs):
+    if plain and any(MARKDOWN_LINK.search(row) or LITERAL_CITATION.search(row) or
+                     re.search(r"https?://", row, re.IGNORECASE) for row in paragraphs):
         raise Rejected("Use plain opening paragraphs and put pinned source citations in the chapters")
     return paragraphs
 
