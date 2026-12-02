@@ -149,7 +149,7 @@ function Block({block, repo, commit, revision}: {block: LiveBookBlock; repo: Rep
       return <List>{block.items.map((item, index) => <li key={index}><RichText text={item}/></li>)}</List>;
     }
     case 'image': return <Illustration image={block} apiBasePath={repo.apiBasePath} revision={revision}/>;
-    case 'diagram': return <Diagram diagram={{title: block.title, caption: block.caption ?? '',
+    case 'diagram': return <Diagram orderedFlow diagram={{title: block.title, caption: block.caption ?? '',
       nodes: block.nodes.map(node => ({...node, description: node.description ?? ''})),
       edges: block.edges.map(edge => ({...edge, label: edge.label ?? ''}))}}/>;
     case 'source': return <figure className="bk-source-excerpt" data-testid="live-book-source"><figcaption><h4><RichText text={block.title}/></h4>

@@ -738,6 +738,9 @@ class Run:
             diagram = overview_diagram(self.architecture)
             if first[0]["type"] != "paragraph" or (diagram is not None and first[1:2] != [diagram]):
                 raise editorial.Rejected("Keep the plain introduction and reviewed map at the top of the overview")
+            if diagram and sum(block["type"] == "diagram" for section in chapter["sections"]
+                               for block in section["blocks"]) != 1:
+                raise editorial.Rejected("Use the reviewed map as the overview's only diagram")
         ranges = sorted((row["path"], row["startLine"], row["endLine"]) for row in excerpts)
         if any(path == previous_path and start <= previous_end
                for (previous_path, _, previous_end), (path, start, _) in zip(ranges, ranges[1:])):
@@ -823,10 +826,16 @@ class Run:
                 raise editorial.Rejected("Use evidence IDs and source blocks instead of inline Markdown links")
             if position == 0 and self.architecture:
                 sections = editorial.items(value.get("sections"), 1, 8)
+                diagram = overview_diagram(self.architecture)
+                if diagram and self.requires_signoff:
+                    for section in sections:
+                        blocks = editorial.items(section.get("blocks"), 1, 14)
+                        section["blocks"] = [block for block in blocks if block.get("type") != "diagram"]
+                    sections[:] = [section for section in sections if section["blocks"]]
+                    editorial.items(sections, 1, 8)
                 first = editorial.items(sections[0].get("blocks"), 1, 14)
                 if first[0].get("type") != "paragraph":
                     raise editorial.Rejected("Begin the overview with a plain-language paragraph before code or diagrams")
-                diagram = overview_diagram(self.architecture)
                 if diagram:
                     if len(first) == 14:
                         raise editorial.Rejected("Leave room for the source-backed map after the overview's first paragraph")

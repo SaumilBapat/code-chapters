@@ -107,6 +107,10 @@
 .lb-empty h2 { margin: 0 0 8px; color: var(--lb-text); font: 1.65rem/1.2 Georgia, 'Times New Roman', serif; }
 .lb-empty p { margin: 0; }
 .lb-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 22px 0 36px; border-top: 1px solid var(--lb-border); color: var(--lb-muted); font-size: .8125rem; }
+.lb-app .bk-diagram.is-ordered-chain .bk-diagram-nodes:not(.has-three) { grid-template-columns: minmax(0, 1fr); row-gap: 28px; }
+.lb-app .bk-diagram.is-relationships .bk-connections { grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: 12px !important; }
+.lb-app .bk-diagram.is-relationships .bk-connections li { border-top: 1px solid var(--cc-line); padding: 10px 0; overflow-wrap: anywhere; }
+.lb-app .bk-relationship-direction { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 700px) {
   .lb-header { padding: 12px 18px; min-height: 66px; }
   .lb-brand .bk-mark { width: 34px; height: 37px; font-size: 30px; }

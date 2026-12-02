@@ -127,7 +127,8 @@ diagram for relationships or changes in data. Generated art is conceptual, not a
 Begin by saying what this chapter's piece is for and locating it in the larger system.
 Use architectureMap, architectureSources and readerJourney. In the opening chapter, explain
 the whole system and its important connections in prose. The host draws the verified overview
-map beneath the first paragraph. Explain how to read it and why the handoffs matter. Save
+map beneath the first paragraph. Use that as the overview's only diagram. Explain why its
+handoffs matter and describe optional branches in prose. Save
 implementation detail for the matching chapters. At most two short excerpts belong in this
 overview. In deeper chapters, explain
 what arrives, an important decision or change and what the next piece receives, when those
@@ -145,6 +146,8 @@ Available blocks (use the few that fit):
 - {"type":"walkthrough","title":"...","introduction":"concrete input, observed or illustrative",
    "steps":[{"title":"...","explanation":"...","evidenceId":"exact supplied id if applicable"}],"outcome":"..."}
 - {"type":"checkpoint","question":"reader predicts a different valid input","answer":"explain why"}
+Use at most eight distinct evidenceIds for any block. Attach a few exact citations to each
+small group of claims so the reader can see which part of the code supports it.
 The host inserts exact source snippets and pinned links from evidence IDs and source blocks.
 Keep inline URLs and Markdown links out of the teaching text. Do not invent evidence IDs, paths, executed results,
 code bytes or API behavior. Translate dense lines into small steps. At implementation depth show actual
@@ -485,9 +488,12 @@ def chapter(value, evidence, depth, require_source):
 
     def block(row):
         kind = row.get("type")
-        references = items(row.get("evidenceIds", []), 0, 8)
+        references = items(row.get("evidenceIds", []), 0, 64)
         for reference in references:
             pick(reference)
+        references = list(dict.fromkeys(references))
+        if len(references) > 8:
+            raise Rejected("A block can cite at most eight distinct evidence IDs. Use the closest evidence for each claim.")
         out = {"type": kind}
         if references:
             out["evidenceIds"] = references

@@ -64,9 +64,16 @@ export function EvidenceNotes({ids = [], env, section, detailId}: {
   </details>;
 }
 
-export function Diagram({diagram, env, section = '', compact = false}: {
-  diagram: BookDiagram; env?: BookEnvironment; section?: string; compact?: boolean;
+export function Diagram({diagram, env, section = '', compact = false, orderedFlow = false}: {
+  diagram: BookDiagram; env?: BookEnvironment; section?: string; compact?: boolean; orderedFlow?: boolean;
 }) {
+  const nodesById = new Map(diagram.nodes.map(node => [node.id, node]));
+  // The board only has safe arrow lanes for adjacent cards in display order.
+  const useRelationships = orderedFlow && !(diagram.nodes.length > 1 &&
+    nodesById.size === diagram.nodes.length && diagram.edges.length === diagram.nodes.length - 1 &&
+    diagram.nodes.slice(1).every((node, index) =>
+      diagram.edges.some(edge => edge.from === diagram.nodes[index].id && edge.to === node.id)));
+  const connectedNodes = new Set(diagram.edges.flatMap(edge => [edge.from, edge.to]));
   const holder = useRef<HTMLDivElement>(null);
   const [geometry, setGeometry] = useState<{width: number; height: number; paths: {id: string; d: string}[]}>({width: 1, height: 1, paths: []});
   const markerId = 'book-arrow-' + useId().replace(/[^a-zA-Z0-9]/g, '');
@@ -98,10 +105,11 @@ export function Diagram({diagram, env, section = '', compact = false}: {
     element.querySelectorAll('[data-diagram-node]').forEach(node => observer.observe(node));
     update();
     return () => observer.disconnect();
-  }, [diagram]);
-  return <figure className={`bk-diagram ${compact ? 'is-compact' : ''}`} data-testid={compact ? 'book-orientation' : 'book-diagram'}>
-    <figcaption><strong>{diagram.title}</strong>{!compact && <p>{diagram.caption}</p>}</figcaption>
-    <div className="bk-diagram-board" ref={holder}>
+  }, [diagram, useRelationships]);
+  const layout = orderedFlow ? useRelationships ? 'is-relationships' : 'is-ordered-chain' : '';
+  return <figure className={`bk-diagram ${compact ? 'is-compact' : ''} ${layout}`} data-testid={compact ? 'book-orientation' : 'book-diagram'}>
+    <figcaption><strong>{diagram.title}</strong>{!compact && (!useRelationships || diagram.caption) && <p>{diagram.caption}</p>}</figcaption>
+    {!useRelationships && <div className="bk-diagram-board" ref={holder}>
       <svg aria-hidden="true" className="bk-diagram-lines" viewBox={`0 0 ${geometry.width} ${geometry.height}`}>
         <defs><marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
         {geometry.paths.map(path => <path key={path.id} d={path.d} markerEnd={`url(#${markerId})`}/>)}
@@ -112,11 +120,16 @@ export function Diagram({diagram, env, section = '', compact = false}: {
           <span data-diagram-node={node.id}><strong>{node.label}</strong>{!compact && <small>{node.description}</small>}</span>
         </OutboundLink> : <div key={node.id} className="bk-diagram-node"><span data-diagram-node={node.id}><strong>{node.label}</strong>{!compact && <small>{node.description}</small>}</span></div>)}
       </div>
-    </div>
-    {!compact && <ul className="bk-connections">{diagram.edges.map((edge, i) => <li key={i}>
-      <span>{diagram.nodes.find(n => n.id === edge.from)?.label}</span><span aria-hidden="true"> → </span>
-      <span>{diagram.nodes.find(n => n.id === edge.to)?.label}</span><small>{edge.label}</small>
-    </li>)}</ul>}
+    </div>}
+    {(!compact || useRelationships) && <ul className="bk-connections" role={orderedFlow ? 'list' : undefined}>
+      {diagram.edges.map((edge, i) => <li key={i}>
+        <span>{nodesById.get(edge.from)?.label}</span><span aria-hidden="true"> → </span>
+        {orderedFlow && <span className="bk-relationship-direction"> to </span>}
+        <span>{nodesById.get(edge.to)?.label}</span>{(!useRelationships || edge.label) && <small>{edge.label}</small>}
+      </li>)}
+      {useRelationships && diagram.nodes.filter(node => !connectedNodes.has(node.id) || node.description)
+        .map(node => <li key={node.id}><span>{node.label}</span>{node.description && <small>{node.description}</small>}</li>)}
+    </ul>}
     {compact && <p className="bk-diagram-caption">{diagram.caption}</p>}
   </figure>;
 }
