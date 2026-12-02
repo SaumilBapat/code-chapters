@@ -4,6 +4,7 @@ from copy import deepcopy
 import re
 
 MAX_CHAPTERS = 100
+MARKDOWN_LINK = re.compile(r"\[[^\]\r\n]+\]\(")
 
 
 WRITER = """Teach a smart young reader who knows a little code and has never seen this project.
@@ -35,10 +36,12 @@ MAP_FORMAT = """Build a small map of the project before planning chapters. Inves
 it, the task it helps with, and what work it hands off to something else. Read documentation
 for context, then read the implementation to confirm the important jobs and handoffs.
 Use find, neighbors, grep and read to move from a name or relationship to the real lines.
-Choose a few big, independent jobs, usually 3–6 for an application and one when that is
-enough. Name each box in 2–4 ordinary words. Use arrows only for meaningful handoffs you can
-explain from supplied evidence. Label an arrow with a short noun phrase that names what
-moves, such as "pinned source tree" or "published repository map". Keep explanations in the
+Choose a few big jobs, usually 3–6 for an application and one when that is enough. Keep
+internal helpers in the deeper explanation. Put the reader's main route in reading order
+and add an optional branch when it changes what the reader gets. Name each box in 2–4
+ordinary words. Point each arrow from the sender to the receiver of the thing named on
+that arrow. Explain it from supplied evidence. Use short labels such as "pinned source tree"
+or "published repository map". Keep explanations in the
 responsibility text and chapter prose so the drawing can be read at a glance. Do not force
 independent jobs into a chain. Read more before accepting a box or arrow with weak evidence.
 Return {"requests":[...]} or:
@@ -47,8 +50,12 @@ Return {"requests":[...]} or:
  "boxes":[{"id":"name","title":"short job name","responsibility":"job in plain words",
            "evidenceIds":["exact supplied evidence ID"]}],
  "connections":[{"from":"box id","to":"box id","handoff":"the request, result or data that moves",
-                 "evidenceIds":["exact supplied evidence ID"]}]}
+                 "evidenceIds":["exact supplied evidence ID"]}],
+ "mainRoute":["optional ordered box IDs that form one real main path"]}
 Use 1–9 boxes and 0–18 connections. One box or independent jobs can have no arrows.
+When the code has a recognizable main route and side branches, give the main route in
+order. The opening diagram will show just that route. Explain the separate branches in
+prose. Omit mainRoute when a single sequence would distort the system.
 Purpose and boundary each fit in two short sentences (650 characters maximum each).
 Titles must fit within 80 characters, responsibilities within 400, and arrow labels within
 85. Prefer labels under 36 characters. Use evidence IDs from the exact excerpts, one to five
@@ -84,7 +91,8 @@ PLAN_FORMAT = """Return {"requests":[...]} to research, or write an outline in t
 "mapPartIds":["IDs of the corresponding responsibilities in architectureMap"]}],
 "cover":{"prompt":"one visual teaching job, no text or fake code","alt":"...","caption":"what to notice"}}
 Write a self-contained opening that says what the project does, why it helps and where its
-responsibility ends. The first chapter is an orientation to the whole system and its key
+responsibility ends. Use short plain paragraphs without URLs or Markdown links. Cite the
+pinned source in the chapters. The first chapter is an orientation to the whole system and its key
 connections. Then zoom into the jobs on the verified map. Group closely related responsibilities
 when they share a reader question. Put a chapter first when other chapters need its explanation.
 Give each important box a deeper chapter unless the repo has just one box. Give each chapter
@@ -105,7 +113,9 @@ diagram for relationships or changes in data. Generated art is conceptual, not a
 Begin by saying what this chapter's piece is for and locating it in the larger system.
 Use architectureMap, architectureSources and readerJourney. In the opening chapter, explain
 the whole system and its important connections in prose. The host draws the verified overview
-map beneath the first paragraph, so do not draw a second version. In deeper chapters, explain
+map beneath the first paragraph. Explain how to read it and why the handoffs matter. Save
+implementation detail for the matching chapters. At most two short excerpts belong in this
+overview. In deeper chapters, explain
 what arrives, an important decision or change and what the next piece receives, when those
 things apply. The chapter should work when opened directly. Use a local example only if it
 makes this explanation clearer. No repeated exercise pattern is required. If a legacy lesson
@@ -121,7 +131,8 @@ Available blocks (use the few that fit):
 - {"type":"walkthrough","title":"...","introduction":"concrete input, observed or illustrative",
    "steps":[{"title":"...","explanation":"...","evidenceId":"exact supplied id if applicable"}],"outcome":"..."}
 - {"type":"checkpoint","question":"reader predicts a different valid input","answer":"explain why"}
-Exact source snippets are inserted by the host. Do not invent evidence IDs, paths, executed results,
+The host inserts exact source snippets and pinned links from evidence IDs and source blocks.
+Keep inline URLs and Markdown links out of the teaching text. Do not invent evidence IDs, paths, executed results,
 code bytes or API behavior. Translate dense lines into small steps. At implementation depth show actual
 code as well as prose. On all levels use evidence from the implementation or an example where available.
 For an instructive rejection, explain it as an additional case after teaching the successful case.
@@ -134,8 +145,9 @@ Check that the opening explains who, why, payoff and boundary in ordinary words.
 the body teaches what every important box does, how the key pieces are connected and how a
 reader goes from the map down to the source. Each deeper chapter should explain where its
 piece fits even when read directly. Flag terms used before they are explained, unexplained
-jumps in data or control, source dumps, setup as the main story, and examples or illustrations
-that distract from the point. Check whether each diagram's labels and arrows agree with the
+jumps in data or control, source dumps, literal Markdown links, setup as the main story, and
+examples or illustrations that distract from the point. Look for an explanation of what
+each excerpt shows in a few lines. Check whether each diagram's labels and arrows agree with the
 prose and pinned sources. Read the explanation beside each short code excerpt. Identify the
 missing sentence, transition or structural change and specify where it should go. If source
 cannot support a claim, say which claim and why. Check what the text supplies. Do not infer
@@ -145,7 +157,8 @@ Return exactly:
  "chapters":[{"id":"existing chapter id","issues":["precise actionable issues"]}]}
 Return one chapter record per reviewChapterIds entry, with an empty issues list when sound.
 Use up to four findings per chapter or opening. Review the opening only when reviewOpening
-is true. Give two or three replacement paragraphs if needed. On a follow-up check whether
+is true. Flag inline URLs and Markdown links in the opening. Give two or three plain replacement
+paragraphs if needed. On a follow-up check whether
 earlier issues still apply to the current text. Keep the existing order where it works."""
 
 
@@ -251,6 +264,13 @@ def string(value, limit=2400):
     return value.strip()
 
 
+def introduction_paragraphs(value, minimum, limit, *, plain):
+    paragraphs = [string(row, limit) for row in items(value, minimum, 4)]
+    if plain and any(MARKDOWN_LINK.search(row) or re.search(r"https?://", row, re.IGNORECASE) for row in paragraphs):
+        raise Rejected("Use plain opening paragraphs and put pinned source citations in the chapters")
+    return paragraphs
+
+
 def items(value, lower, upper):
     if not isinstance(value, list) or not lower <= len(value) <= upper:
         raise Rejected(f"Expected a list of {lower} to {upper} items")
@@ -302,8 +322,14 @@ def architecture_map(value, evidence):
         pairs.add((start, end))
         connections.append({"from": start, "to": end, "handoff": string(row.get("handoff"), 85),
                             "evidenceIds": references(row)})
-    return {"purpose": string(value.get("purpose"), 650), "boundary": string(value.get("boundary"), 650),
-            "boxes": boxes, "connections": connections}
+    result = {"purpose": string(value.get("purpose"), 650), "boundary": string(value.get("boundary"), 650),
+              "boxes": boxes, "connections": connections}
+    if value.get("mainRoute") is not None:
+        route = [identifier(key) for key in items(value["mainRoute"], 2, len(boxes))]
+        if len(set(route)) != len(route) or any(pair not in pairs for pair in zip(route, route[1:])):
+            raise Rejected("The main route must follow existing handoffs in order without repeating boxes")
+        result["mainRoute"] = route
+    return result
 
 
 def map_review(value, architecture, evidence):
@@ -354,7 +380,7 @@ def outline(value, architecture=None):
     example = value.get("example")
     return {
         "title": string(value.get("title"), 110), "subtitle": string(value.get("subtitle"), 280),
-        "introduction": [string(row, 1500) for row in items(value.get("introduction"), 2, 4)],
+        "introduction": introduction_paragraphs(value.get("introduction"), 2, 1500, plain=architecture is not None),
         "premise": string(value.get("premise"), 500), "example": string(example, 750) if example else "",
         "glossary": definitions(value.get("glossary", [])),
         "chapters": chapters, "cover": art(value.get("cover")),
@@ -450,10 +476,10 @@ def chapter(value, evidence, depth, require_source):
     }
 
 
-def review(value, chapter_ids):
+def review(value, chapter_ids, *, plain_opening=False):
     opening = value.get("opening")
     issues = [string(item, 1800) for item in items(opening.get("issues", []), 0, 48)[:4]]
-    intro = [string(item, 2400) for item in items(opening.get("introduction", []), 0, 4)]
+    intro = introduction_paragraphs(opening.get("introduction", []), 0, 2400, plain=plain_opening)
     if intro and len(intro) < 2:
         raise Rejected("Revised opening needs at least two paragraphs")
     findings = {}

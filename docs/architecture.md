@@ -28,7 +28,7 @@ The native scanner excludes symbolic links, Git submodules and unsupported speci
 
 ## AI pipeline
 
-Atlas generation works without an AI API key. With the book worker enabled, a pinned snapshot enters a durable book queue. The writer starts with the project's purpose and draws a small map of the main responsibilities. A separate source review checks each responsibility and handoff before the map can guide the outline. The first chapter explains the whole project. Later chapters walk through the important inputs, decisions, outputs, and source. A short example can illustrate a specific idea.
+Atlas generation works without an AI API key. With the book worker enabled, a pinned snapshot enters a durable book queue. The writer starts with the project's purpose and draws a small map of the main responsibilities. A separate source review checks each responsibility and handoff before the map can guide the outline. The first chapter explains the whole project in plain language. When one main route fits, the diagram follows it and the prose explains the other branches. Later chapters walk through the important inputs, decisions, outputs, and short source excerpts. A short example can illustrate a specific idea.
 
 The worker checks source links and reviews the content before generating optional art. Repairs are bounded and resumable. Provider failures have explicit retry states, and a published atlas stays available while its book is pending or stopped.
 

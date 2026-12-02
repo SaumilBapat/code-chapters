@@ -139,12 +139,19 @@ def architecture_evidence_ids(architecture):
 def overview_diagram(architecture):
     if len(architecture["boxes"]) < 2 or not architecture["connections"]:
         return None
+    boxes = architecture["boxes"]
+    connections = architecture["connections"]
+    if route := architecture.get("mainRoute"):
+        boxes_by_id = {box["id"]: box for box in boxes}
+        connections_by_pair = {(edge["from"], edge["to"]): edge for edge in connections}
+        boxes = [boxes_by_id[key] for key in route]
+        connections = [connections_by_pair[pair] for pair in zip(route, route[1:])]
     return {
         "type": "diagram", "title": "How the main pieces fit together",
-        "nodes": [{"id": box["id"], "label": box["title"]} for box in architecture["boxes"]],
+        "nodes": [{"id": box["id"], "label": box["title"]} for box in boxes],
         "edges": [{"from": edge["from"], "to": edge["to"], "label": edge["handoff"]}
-                  for edge in architecture["connections"]],
-        "evidenceIds": architecture_evidence_ids(architecture)[:8],
+                  for edge in connections],
+        "evidenceIds": architecture_evidence_ids({"boxes": boxes, "connections": connections})[:8],
     }
 
 
@@ -611,6 +618,8 @@ class Run:
         chapter_limit = min(MAX_SINGLE_CHAPTER_BYTES, BOOK_CHAPTER_BYTES // len(self.book["chapters"]))
 
         def validate(value):
+            if self.architecture and editorial.MARKDOWN_LINK.search(encode(value).decode()):
+                raise editorial.Rejected("Use evidence IDs and source blocks instead of inline Markdown links")
             if position == 0 and self.architecture:
                 sections = editorial.items(value.get("sections"), 1, 8)
                 first = editorial.items(sections[0].get("blocks"), 1, 14)
@@ -623,6 +632,18 @@ class Run:
                     first.insert(1, diagram)
             result = editorial.chapter(value, context_evidence([payload, past], self.evidence),
                                        chapter["depth"], bool(self.evidence))
+            if self.architecture:
+                excerpts = []
+                for section in result["sections"]:
+                    for block in section["blocks"]:
+                        if block["type"] == "source":
+                            excerpts.append(block)
+                        elif block["type"] == "walkthrough":
+                            excerpts.extend(step["source"] for step in block["steps"] if "code" in step)
+                if any(row["endLine"] - row["startLine"] >= 24 for row in excerpts):
+                    raise editorial.Rejected("Show code in small windows of at most 24 lines")
+                if position == 0 and len(brief["chapters"]) > 1 and len(excerpts) > 2:
+                    raise editorial.Rejected("Use at most two short code windows in the overview")
             if len(encode(result)) > chapter_limit:
                 raise editorial.Rejected("This chapter exceeds its JSON size budget. Keep the key excerpts and shorten repeats.")
             return result
@@ -731,11 +752,15 @@ class Run:
             payload["readerExercise"] = self.state["lessonPlans"][chapter["id"]]["challenge"]["question"]
         if repair_pass is not None:
             payload["repairPass"] = repair_pass
+
+        def validate(value):
+            if self.architecture and editorial.MARKDOWN_LINK.search(encode(value).decode()):
+                raise editorial.Rejected("Use evidence IDs and source blocks instead of inline Markdown links")
+            return editorial.edit_sections(value, chapter["sections"]), editorial.chapter_question_edit(value)
+
         try:
             sections, question = self.draft(
-                editorial.PATCH_FORMAT, payload, [], chapter["title"],
-                lambda value: (editorial.edit_sections(value, chapter["sections"]), editorial.chapter_question_edit(value)),
-                6500, rounds=3,
+                editorial.PATCH_FORMAT, payload, [], chapter["title"], validate, 6500, rounds=3,
             )
         except DraftRejected:
             sections = None
@@ -808,7 +833,8 @@ class Run:
             if earlier_issues:
                 context["earlierIssues"] = {key: earlier_issues[key] for key in chapter_ids}
             output = self.draft(editorial.REVIEW_FORMAT, context, [], "Editorial review",
-                                lambda value: editorial.review(value, chapter_ids), 9200)
+                                lambda value: editorial.review(value, chapter_ids, plain_opening=bool(self.architecture)),
+                                9200)
             if context["reviewOpening"]:
                 results["opening"] = output["opening"]
             results["chapters"].update(output["chapters"])

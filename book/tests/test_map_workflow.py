@@ -5,7 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_live_book import Evidence, FIRST, SECOND, Model, chapter, example
-from live_book import MAX_ARCHITECTURE_REVIEW_PASSES, Run
+from live_book import MAX_ARCHITECTURE_REVIEW_PASSES, Run, overview_diagram
+from live_editorial import Rejected, architecture_map
 
 
 class TwoPartEvidence(Evidence):
@@ -62,6 +63,23 @@ def map_approval(value):
 
 
 class ArchitectureBookTests(unittest.TestCase):
+    def test_opening_diagram_can_show_the_main_route_without_crossing_side_branches(self):
+        value = architecture()
+        value["boxes"].append({"id": "log", "title": "Log requests", "responsibility": "Record the request.",
+                               "evidenceIds": ["source-4-5"]})
+        value["connections"].append({"from": "call", "to": "log", "handoff": "Request metadata",
+                                      "evidenceIds": ["source-4-5"]})
+        evidence = {"source-1-2", "source-4-5"}
+        value["mainRoute"] = ["call", "format"]
+        verified = architecture_map(value, evidence)
+        diagram = overview_diagram(verified)
+        self.assertEqual([row["id"] for row in diagram["nodes"]], ["call", "format"])
+        self.assertEqual(len(diagram["edges"]), 1)
+        self.assertEqual(len(verified["boxes"]), 3)
+        value["mainRoute"] = ["call", "format", "log"]
+        with self.assertRaisesRegex(Rejected, "follow existing handoffs"):
+            architecture_map(value, evidence)
+
     def test_saved_map_drives_outline_overview_chapters_and_content_review(self):
         with tempfile.TemporaryDirectory() as temp, patch("live_book.RepositoryEvidence", return_value=TwoPartEvidence()):
             root = Path(temp)
@@ -114,14 +132,17 @@ class ArchitectureBookTests(unittest.TestCase):
 
             invalid_outline = outline()
             invalid_outline["chapters"][1]["mapPartIds"] = ["call"]
-            model = Model([invalid_outline, outline(), chapter("A caller asks this program for a greeting."),
+            linked_outline = outline()
+            linked_outline["introduction"][0] = "See [source](https://example.com/blob/main/main.py)."
+            model = Model([invalid_outline, linked_outline, outline(), chapter("A caller asks this program for a greeting."),
                            chapter("The greeting function returns the string hello."), review()])
             completed = Run(root, root, model, 12)
             self.assertEqual(completed.execute(), 0)
             self.assertEqual(completed.book["runId"], run.book["runId"])
             self.assertEqual(model.requests[0]["architectureMap"], pinned_map)
             self.assertIn("every mapped job", model.requests[1]["correction"])
-            first, second = model.requests[2:4]
+            self.assertIn("plain opening paragraphs", model.requests[2]["correction"])
+            first, second = model.requests[3:5]
             self.assertEqual(first["readerJourney"]["next"]["question"], SECOND["question"])
             self.assertEqual(second["readerJourney"]["mapPartIds"], ["call", "format"])
             self.assertEqual(second["readerJourney"]["previous"]["result"], "A caller asks this program for a greeting.")
