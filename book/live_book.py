@@ -879,8 +879,9 @@ class Run:
                for (previous_path, _, previous_end), (path, start, _) in zip(ranges, ranges[1:])):
             raise editorial.Rejected("Show distinct code windows without repeating the same lines")
         word_limit = 550 if overview else 1000
-        if sum(len(text.split()) for text in proof_passages(chapter)) > word_limit:
-            raise editorial.Rejected(f"Keep this chapter below {word_limit} words of teaching prose")
+        word_count = sum(len(text.split()) for text in proof_passages(chapter))
+        if word_count > word_limit:
+            raise editorial.Rejected(f"This chapter has {word_count} teaching words. Shorten it below {word_limit} words.")
 
     def resolve_excerpt_windows(self, value, evidence):
         for section in editorial.items(value.get("sections"), 1, 8):
@@ -991,6 +992,11 @@ class Run:
             instructions += ("\nFor this overview, teach from plain prose and the system map. Attach"
                              " evidenceIds to the explanations. Save displayed source excerpts and"
                              " step-by-step walkthroughs for deeper chapters.")
+            if len(self.book["chapters"]) > 1:
+                instructions += (" Organize the overview in one or two sections. Write at most five"
+                                 " short paragraphs of 60 words each. Use a sentence to place each"
+                                 " important job in the system. Save branches and internal details"
+                                 " for their deeper chapters. Follow these limits for revisions too.")
         result = self.draft(instructions, payload, past, title, validate, 10500)
         illustration = result.pop("illustration")
         self.state["data"][key] = {"recap": result["recap"], "definitions": result["definitions"],
