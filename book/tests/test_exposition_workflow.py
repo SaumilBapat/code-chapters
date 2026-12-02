@@ -147,6 +147,7 @@ class ExpositionFlowTests(unittest.TestCase):
 
         def validate(value):
             if "fail" in value:
+                value["text"] = "Validation narrowed the source represented in this field."
                 raise editorial.Rejected(value["fail"])
             return value
 

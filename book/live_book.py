@@ -609,7 +609,7 @@ class Run:
         rejected_candidate = None
         recent_corrections = []
         for _ in range(rounds):
-            response = None
+            candidate_json = None
             try:
                 context = dict(payload, research=past, correction=correction,
                                remainingSourceRequests=MAX_REQUESTS - sum(len(batch) for batch in past))
@@ -626,14 +626,17 @@ class Run:
                     rejected_json = None
                     rejected_candidate = None
                 else:
+                    if self.requires_exposition:
+                        encoded = encode(response)
+                        if len(encoded) <= 16_000:
+                            candidate_json = encoded
                     return accept(response)
             except (BadJson, editorial.Rejected, AttributeError, TypeError) as exc:
                 correction = str(exc)[:400]
                 rejected_json = exc.draft if isinstance(exc, BadJson) else None
                 if self.requires_exposition:
                     recent_corrections = list(dict.fromkeys([correction, *recent_corrections]))[:3]
-                    rejected_candidate = (response if response and "requests" not in response
-                                          and len(encode(response)) <= 16_000 else None)
+                    rejected_candidate = json.loads(candidate_json) if candidate_json is not None else None
                 self.state["decisions"].append({"action": "correct-structure", "scope": scope, "reason": correction})
                 self.snapshot("Checking the draft", f'{scope} · repairing an incomplete document or unsupported reference')
         raise DraftRejected(f"Document could not pass the writing checks for {scope}")
