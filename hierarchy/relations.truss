@@ -1,0 +1,104 @@
+record RelationSpec { scope: UInt64, source: UInt64, target: UInt64, kind: UInt64 }
+function relation_kind(input: &Slice<UInt8>) -> UInt64 effects {read(input)} {
+    if equal(input,&"imports") {return 1}
+    if equal(input,&"requires") {return 2}
+    if equal(input,&"binds-provider") {return 3}
+    if equal(input,&"implements") {return 4}
+    if equal(input,&"published-evidence-for") {return 5}
+    if equal(input,&"declares-package") {return 6}
+    if equal(input,&"belongs-to-package") {return 7}
+    0
+}
+function lift(nodes: &Slice<Node>, node: UInt64, level: UInt64) -> UInt64 effects {read(nodes)} {
+    let mutable current=node
+    let mutable depth: UInt64=0
+    while current<nodes.len and nodes[current].level>level and depth<7 {current=nodes[current].parent;depth=depth+1}
+    current
+}
+function ancestor_of(nodes: &Slice<Node>, parent: UInt64, child: UInt64) -> Bool effects {read(nodes)} {
+    let mutable current=child
+    let mutable depth: UInt64=0
+    while current<nodes.len and depth<7 {if current==parent {return true};current=nodes[current].parent;depth=depth+1}
+    false
+}
+function merge_relation(facts: &mutable Slice<Fact>, entries: &mutable Slice<Entry>, aggregates: &mutable Slice<Aggregate>, links: &mutable Slice<Link>, edge: UInt64, spec: RelationSpec) -> Bool effects {read(facts),write(facts),read(entries),write(entries),read(aggregates),write(aggregates),read(links),write(links)} {
+    if spec.scope>=facts.len or spec.source==spec.target {return true}
+    let h1=wrapping_multiply(spec.scope+1,1099511628211)
+    let h2=wrapping_add(wrapping_multiply(h1,1099511628211),spec.source)
+    let h3=wrapping_add(wrapping_multiply(h2,1099511628211),spec.target)
+    let bucket=BUCKETS+wrapping_add(wrapping_multiply(h3,1099511628211),spec.kind) modulo BUCKETS
+    if bucket>=entries.len {return false}
+    let mutable index=entries[bucket].target
+    let mutable found=false
+    while index<aggregates.len and found==false {
+        let aggregate=aggregates[index]
+        if aggregate.scope==spec.scope and aggregate.source==spec.source and aggregate.target==spec.target and aggregate.kind==spec.kind {found=true} else {index=aggregate.bucketNext}
+    }
+    if index==NONE {
+        index=facts[0].source
+        if index>=aggregates.len {return false}
+        aggregates[index]=Aggregate{scope:spec.scope,source:spec.source,target:spec.target,kind:spec.kind,first:NONE,count:0,next:facts[spec.scope].relations,bucketNext:entries[bucket].target}
+        let mutable changed=facts[spec.scope];changed.relations=index;facts[spec.scope]=changed
+        let mutable root=facts[0];root.source=index+1;facts[0]=root
+        entries[bucket]=Entry{text:0,size:0,target:index,ambiguous:false}
+    }
+    if index>=aggregates.len {return false}
+    let link=facts[0].references
+    if link>=links.len {return false}
+    links[link]=Link{edge:edge,next:aggregates[index].first}
+    let mutable changed=aggregates[index];changed.first=link;changed.count=changed.count+1;aggregates[index]=changed
+    let mutable root=facts[0];root.references=link+1;facts[0]=root
+    true
+}
+function rollup(nodes: &Slice<Node>, facts: &mutable Slice<Fact>, entries: &mutable Slice<Entry>, aggregates: &mutable Slice<Aggregate>, links: &mutable Slice<Link>, edge: UInt64, spec: RelationSpec) -> Bool effects {read(nodes),read(facts),write(facts),read(entries),write(entries),read(aggregates),write(aggregates),read(links),write(links)} {
+    let mutable current=spec.source
+    let mutable depth: UInt64=0
+    while current<nodes.len and depth<7 {
+        if nodes[current].level<=4 {
+            let source=lift(nodes,spec.source,nodes[current].level+1)
+            let target=lift(nodes,spec.target,nodes[current].level+1)
+            if merge_relation(facts,entries,aggregates,links,edge,RelationSpec{scope:current,source:source,target:target,kind:spec.kind})==false {return false}
+        }
+        current=nodes[current].parent;depth=depth+1
+    }
+    current=spec.target;depth=0
+    while current<nodes.len and depth<7 {
+        if nodes[current].level<=4 and ancestor_of(nodes,current,spec.source)==false {
+            let source=lift(nodes,spec.source,nodes[current].level+1)
+            let target=lift(nodes,spec.target,nodes[current].level+1)
+            if merge_relation(facts,entries,aggregates,links,edge,RelationSpec{scope:current,source:source,target:target,kind:spec.kind})==false {return false}
+        }
+        current=nodes[current].parent;depth=depth+1
+    }
+    true
+}
+function build_relations(nodes: &Slice<Node>, facts: &mutable Slice<Fact>, entries: &mutable Slice<Entry>, strings: &Slice<UInt8>, edges: &mutable Slice<Edge>, aggregates: &mutable Slice<Aggregate>, links: &mutable Slice<Link>, input: &Slice<UInt8>) -> Bool effects {read(nodes),read(facts),write(facts),read(entries),write(entries),read(strings),read(edges),write(edges),read(aggregates),write(aggregates),read(links),write(links),read(input)} {
+    let mutable at: UInt64=0
+    while at<input.len {
+        let start=at
+        while at<input.len and input[at]!='\n' {at=at+1}
+        let mutable buffer: [UInt8;8192]=[0;8192]
+        let size=field(&input[start..at],&"\"kind\"",&mutable buffer)
+        if equal(&buffer[0..size],&"edge") {
+            let relationSize=field(&input[start..at],&"\"relation\"",&mutable buffer)
+            let kind=relation_kind(&buffer[0..relationSize])
+            if kind>0 {
+                let fromSize=field(&input[start..at],&"\"from\"",&mutable buffer)
+                let source=find(&entries,strings,&buffer[0..fromSize])
+                let toSize=field(&input[start..at],&"\"to\"",&mutable buffer)
+                let target=find(&entries,strings,&buffer[0..toSize])
+                let file=source_file(&entries,strings,&input[start..at])
+                let index=facts[0].next
+                if index>=edges.len or file>=facts.len {return false}
+                edges[index]=Edge{raw:start,size:at-start,source:source,target:target,kind:kind,next:facts[file].references}
+                let mutable changed=facts[file];changed.references=index;facts[file]=changed
+                let mutable root=facts[0];root.next=index+1;facts[0]=root
+                if source<nodes.len and target<nodes.len {
+                    if rollup(nodes,facts,entries,aggregates,links,index,RelationSpec{scope:0,source:source,target:target,kind:kind})==false {return false}
+                }
+            }
+        }
+        if at<input.len {at=at+1}
+    }
+    true
+}

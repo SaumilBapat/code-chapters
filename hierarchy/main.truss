@@ -1,0 +1,25 @@
+function main() -> UInt8 imports M=Memory,P=Process,F=Files effects {host_io} {
+    let arguments=P.argument_count()
+    if arguments!=3 and arguments!=5 {F.write_all_error(&"usage: code-crawl-truss-hierarchy project SNAPSHOT_NDJSON [ROOT_ID DISPLAY_NAME]\n");return 2}
+    let mutable command: [UInt8;32]=[0;32]
+    let commandSize=argument(1,&mutable command)
+    if equal(&command[0..commandSize],&"project")==false {F.write_all_error(&"hierarchy: expected project command\n");return 2}
+    let mutable path: [UInt8;4096]=[0;4096]
+    let count=argument(2,&mutable path)
+    if count==0 or count>=path.len {F.write_all_error(&"hierarchy: invalid snapshot path argument\n");return 2}
+    let mutable root: [UInt8;1025]=[0;1025]
+    let mutable label: [UInt8;1025]=[0;1025]
+    let mutable rootSize: UInt64=0
+    let mutable labelSize: UInt64=0
+    if arguments==5 {
+        rootSize=argument(3,&mutable root)
+        labelSize=argument(4,&mutable label)
+        if valid_repository_identity(&root[0..rootSize],&label[0..labelSize])==false {F.write_all_error(&"hierarchy: invalid repository root ID or display name\n");return 2}
+    }
+    let mutable input=M.reserve(67108864)
+    defer M.release(input)
+    if input.len!=67108864 {return 3}
+    let length=match read_file(&path[0..count+1],&mutable input) {Some(value)=>value,None=>{F.write_all_error(&"hierarchy: snapshot missing or exceeds64MiB\n");return 4}}
+    if length==0 or length>input.len {return 4}
+    if arguments==5 {project_with_identity(&input[0..length],&root[0..rootSize],&label[0..labelSize])} else {project(&input[0..length])}
+}

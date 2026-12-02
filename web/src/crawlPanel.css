@@ -1,0 +1,38 @@
+.cc-panel { margin: 0 0 42px; padding: 28px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); scroll-margin-top: 24px; }
+.cc-panel h2 { margin: 9px 0 13px; font: 500 1.9rem/1.25 Georgia, 'Times New Roman', serif; letter-spacing: -.025em; color: var(--cc-ink); }
+.cc-description { margin: 0 0 22px; max-width: 750px; color: var(--cc-ink); font-size: 1rem; line-height: 1.75; }
+.cc-form label { display: block; color: var(--cc-ink); font-size: .9375rem; margin-bottom: 8px; }
+.cc-input-row { display: flex; align-items: stretch; gap: 12px; }
+.cc-input-row input { min-width: 0; flex: 1; min-height: 48px; padding: 11px 14px; border: 1px solid var(--cc-line); border-radius: 5px; background: var(--cc-surface); color: var(--cc-ink); font-size: 1rem; }
+.cc-input-row input::placeholder { color: var(--cc-muted); }
+.cc-submit { min-height: 48px; min-width: 160px; padding: 11px 20px; border: 1px solid var(--cc-accent); border-radius: 5px; background: var(--cc-accent); color: var(--cc-on-accent); font-size: .9375rem; font-weight: 600; cursor: pointer; }
+.cc-submit:hover:not(:disabled) { background: var(--cc-accent); }
+.cc-panel button:disabled { opacity: .6; cursor: default; }
+.cc-help { margin: 12px 0 0; color: var(--cc-muted); font-size: .875rem; line-height: 1.75; }
+.cc-error { margin: 0 0 20px; padding: 16px 18px; border: 1px solid var(--cc-accent); border-radius: 5px; color: var(--cc-warning); background: var(--cc-surface); font-size: .9375rem; line-height: 1.75; }
+.cc-panel [tabindex="-1"]:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: 4px; }
+.cc-error p { margin: 0; }
+.cc-existing { margin-top: 20px; padding: 17px 20px; border: 1px solid var(--cc-line); border-radius: 5px; color: var(--cc-ink); font-size: .9375rem; line-height: 1.75; }
+.cc-existing p { margin: 0 0 6px; }
+.cc-existing a, .cc-result { display: inline-flex; align-items: center; gap: 9px; min-height: 44px; color: var(--cc-ink) !important; font-weight: 500; }
+.cc-jobs { margin-top: 26px; padding-top: 22px; border-top: 1px solid var(--cc-line); }
+.cc-jobs h3 { margin: 0 0 12px; font-size: .9375rem; font-weight: 500; color: var(--cc-ink); }
+.cc-progress { color: var(--cc-muted); font-size: .875rem; }
+.cc-jobs ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.cc-jobs li { padding: 14px 16px; border: 1px solid var(--cc-line); border-radius: 5px; background: var(--cc-surface); min-width: 0; }
+.cc-job-heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; font-size: .9375rem; }
+.cc-job-heading strong { font-weight: 500; overflow-wrap: anywhere; }
+.cc-job-status { color: var(--cc-muted); font-size: .875rem; }
+.cc-status-ready { color: var(--cc-ink); }
+.cc-status-failed, .cc-job-error { color: var(--cc-warning); }
+.cc-jobs li p { margin: 8px 0 0; color: var(--cc-muted); font-size: .875rem; line-height: 1.7; }
+.cc-jobs li p.cc-job-error { color: var(--cc-warning); }
+.cc-result { margin-top: 5px; font-size: .9375rem; }
+@media (max-width: 680px) {
+  .cc-panel { margin-bottom: 32px; padding: 22px 18px; }
+  .cc-panel h2 { font-size: 1.65rem; }
+  .cc-input-row { flex-direction: column; gap: 10px; }
+  .cc-submit { width: 100%; }
+  .cc-description { font-size: .9375rem; }
+  .cc-jobs li { padding: 13px; }
+}

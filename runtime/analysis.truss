@@ -1,0 +1,115 @@
+record FileResult { ok: Bool, analyzed: Bool, symbols: UnsignedWord, edges: UnsignedWord }
+
+function output_digest(row: EntryRow) -> Bool imports O = ByteOrder, F = Files effects { host_io } {
+    let mutable digest: [UInt8; 32] = [0; 32]
+    let mutable encoded: [UInt8; 64] = [0; 64]
+    O.write_big_64(&mutable digest[0..8], row.first)
+    O.write_big_64(&mutable digest[8..16], row.second)
+    O.write_big_64(&mutable digest[16..24], row.third)
+    O.write_big_64(&mutable digest[24..32], row.fourth)
+    encode_hex(&mutable encoded, &digest)
+    json_string(&encoded)
+}
+
+function source_matches(source: &Slice<UInt8>, row: EntryRow) -> Bool
+    imports H = Sha256, O = ByteOrder effects { read(source) } {
+    let mutable digest: [UInt8; 32] = [0; 32]
+    H.digest(source, &mutable digest) and O.read_big_64(&digest[0..8]) == row.first
+        and O.read_big_64(&digest[8..16]) == row.second and O.read_big_64(&digest[16..24]) == row.third
+        and O.read_big_64(&digest[24..32]) == row.fourth
+}
+
+function count_lines(source: &Slice<UInt8>) -> UnsignedWord effects { read(source) } {
+    if source.len == 0 { return 0 }
+    let mutable count: UnsignedWord = 0
+    let mutable at: UnsignedWord = 0
+    while at < source.len { if source[at] == 10 { count = count + 1 }; at = at + 1 }
+    if source[source.len - 1] == 10 { count } else { count + 1 }
+}
+
+function write_file_record(path: &Slice<UInt8>, row: EntryRow, code: UInt8, analyzed: Bool, reason: &Slice<UInt8>, lines: UnsignedWord) -> Bool
+    imports F = Files effects { host_io, read(path), read(reason) } {
+    if F.write_all_output(&"{\"kind\":\"file\",\"id\":") == false or json_id(&"file:", path, 0, false) == false { return false }
+    if F.write_all_output(&",\"path\":") == false or json_string(path) == false { return false }
+    if F.write_all_output(&",\"sha256\":") == false or output_digest(row) == false { return false }
+    if F.write_all_output(&",\"size\":") == false or output_number(row.size) == false { return false }
+    if F.write_all_output(&",\"language\":") == false or write_language(code) == false { return false }
+    if F.write_all_output(&",\"analysis\":") == false { return false }
+    if analyzed { if json_string(&"analyzed") == false { return false } } else { if json_string(&"unsupported") == false { return false } }
+    if F.write_all_output(&",\"reason\":") == false { return false }
+    if analyzed { if F.write_all_output(&"null") == false { return false } }
+    else { if json_string(reason) == false { return false } }
+    F.write_all_output(&",\"lines\":") and output_number(lines) and F.write_all_output(&"}\n")
+}
+
+function analyze_file(root: &Slice<UInt8>, path: &Slice<UInt8>, row: EntryRow) -> FileResult
+    imports M = Memory, P = Paths effects { host_io, read(root), read(path) } {
+    let failed = FileResult { ok: false, analyzed: false, symbols: 0, edges: 0 }
+    let code = language(path)
+    if row.size > TEXT_LIMIT {
+        return FileResult { ok: write_file_record(path, row, code, false, &"text-analysis-limit-2MiB", 0), analyzed: false, symbols: 0, edges: 0 }
+    }
+    let mutable full = M.reserve(root.len + path.len + 1)
+    defer M.release(full)
+    if full.len != root.len + path.len + 1 or P.join(&mutable full, root, path, 0, path.len) == false { return failed }
+    let extent = P.measure(&full)
+    if extent.valid == false { return failed }
+    let source = match load_file(&full[0..extent.count + 1], TEXT_LIMIT) { Success(owner) => owner, Error(_) => { return failed } }
+    defer M.release(source)
+    if source.len != row.size or source_matches(&source, row) == false { return failed }
+    let text = text_bytes(&source)
+    let analyzed = lexical_language(code) and text
+    let recorded = if text {
+        if code == 17 { write_file_record(path, row, code, false, &"published-proof-evidence-not-replayed", count_lines(&source)) }
+        else { write_file_record(path, row, code, analyzed, &"no-lexical-analyzer-for-language", count_lines(&source)) }
+    } else { write_file_record(path, row, code, analyzed, &"binary-or-invalid-utf8-content", 0) }
+    if recorded == false { return failed }
+    if analyzed {
+        let counts = match analyze_source(&source, path, code) { Success(value) => value, Error(_) => { return failed } }
+        return FileResult { ok: true, analyzed: true, symbols: counts.symbols, edges: counts.edges }
+    }
+    FileResult { ok: true, analyzed: false, symbols: 0, edges: 0 }
+}
+
+function write_summary(counts: Counts) -> Bool imports F = Files effects { host_io } {
+    F.write_all_output(&"{\"kind\":\"summary\",\"files\":") and output_number(counts.files)
+        and F.write_all_output(&",\"analyzed\":") and output_number(counts.analyzed)
+        and F.write_all_output(&",\"unsupported\":") and output_number(counts.unsupported)
+        and F.write_all_output(&",\"excluded\":") and output_number(counts.excluded)
+        and F.write_all_output(&",\"symbols\":") and output_number(counts.symbols)
+        and F.write_all_output(&",\"edges\":") and output_number(counts.edges)
+        and F.write_all_output(&",\"bytes\":") and output_number(counts.bytes)
+        and F.write_all_output(&",\"complete\":true,\"semanticCompleteness\":false}\n")
+}
+
+function write_analysis(root: &Slice<UInt8>, rows: &Slice<EntryRow>, paths: &Slice<UInt8>, excluded: UnsignedWord) -> Bool
+    imports V = Vec, S = Sort effects { host_io, read(root), read(rows), read(paths) } {
+    let owners = match owner_index(rows, paths) { Success(value) => value, Error(_) => { return false } }
+    defer release_storage(owners)
+    let mutable keys = match V.with_capacity<S.ByteKey>(rows.len) { Success(owner) => owner, Error(_) => { return false } }
+    defer release_storage(keys)
+    let mutable index: UnsignedWord = 0
+    while index < rows.len {
+        let row = rows[index]
+        if initialize_next(keys, S.ByteKey { offset: row.offset, length: row.length, index: index }) == false { return false }
+        index = index + 1
+    }
+    if S.sort_byte_keys(&mutable keys, paths) == false { return false }
+    let mutable counts = Counts { files: rows.len + excluded, analyzed: 0, unsupported: 0, excluded: excluded, symbols: 0, edges: 0, bytes: 0 }
+    index = 0
+    while index < keys.len {
+        let key = keys[index]
+        if key.index >= rows.len { return false }
+        let row = rows[key.index]
+        if row.offset > paths.len or row.length > paths.len - row.offset { return false }
+        let result = analyze_file(root, &paths[row.offset..row.offset + row.length], row)
+        if result.ok == false { return false }
+        if result.analyzed { counts.analyzed = counts.analyzed + 1 } else { counts.unsupported = counts.unsupported + 1 }
+        counts.symbols = counts.symbols + result.symbols
+        let ownership = match write_ownership(&paths[row.offset..row.offset + row.length], &owners, paths) { Success(value) => value, Error(_) => { return false } }
+        counts.edges = counts.edges + result.edges + ownership
+        counts.bytes = counts.bytes + row.size
+        index = index + 1
+    }
+    write_summary(counts)
+}

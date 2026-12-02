@@ -1,0 +1,27 @@
+{
+  "schema": "code-crawl-book-protocol-v1",
+  "api": {"index":"/api/book","chapter":"/api/chapter?id=<canonical lowercase hex>"},
+  "paths": {"index":"data/book/index.json","chapter":"data/book/chapters/<240-character hex chunks>/<last>.json"},
+  "index": {
+    "schema":"code-crawl-book-v1","edition":"source-bound edition label","sourceRepository":"owner/name or local checkout identity","previousChapterSlugs":["optional prior published chapter slug"],"sourceCommit":"full git commit","snapshotSha256":"exact native snapshot SHA256","catalogSha256":"exact data/architecture/catalog.json SHA256","title":"string","subtitle":"string","introduction":["paragraph"],
+    "chapters":"ChapterSummary[]","concepts":"Concept[]","claims":"Claim[]","changes":"Change[]","evidence":"additional CatalogEvidence[]","orientation":"DiagramBlock","routes":"ReaderRoute[]","review":"Review","coverage":"object","reference":"object"
+  },
+  "chapter": {
+    "schema":"code-crawl-chapter-v1","edition":"same index edition","sourceCommit":"same index commit","snapshotSha256":"same index SHA","id":"chapter:<slug>","key":"lowercase UTF8 hex of id","number":"positive, contiguous integer","title":"string","question":"string","summary":"string","objectives":["string"],"prerequisiteConceptIds":["concept:id"],"introducesConceptIds":["concept:id"],"sections":[{"id":"slug","title":"string","blocks":"Block[]"}],"recap":["string"],"nextQuestion":"string","nextChapterId":"chapter:id or null","previousChapterId":"chapter:id or null","sourceDependencies":"dependency[]","review":"Review"
+  },
+  "definitions": {
+    "ChapterSummary":{"id":"chapter:id","key":"hex","number":1,"title":"string","question":"string","summary":"string","objectives":["string"],"prerequisiteConceptIds":["concept:id"],"introducesConceptIds":["concept:id"]},
+    "Concept":{"id":"concept:id","term":"string","definition":"string","prerequisiteConceptIds":["concept:id"],"evidenceIds":["ev-id"],"chapterId":"chapter:id"},
+    "Claim":{"id":"claim:id","text":"string","classification":"documented-intent|reviewed-interpretation|source-inferred|experiment-result|declared-property","evidenceIds":["ev-id"],"scopeIds":["nativeid"],"premises":["string"]},
+    "ReaderRoute":{"id":"learn|overview|change","label":"string","description":"string","chapterIds":["chapter:id"]},
+    "Change":{"id":"change:id","title":"string","summary":"string","classification":"string","priority":"string","steps":["string"],"checks":["string"],"evidenceIds":["ev-id"],"scopeId":"nativeid","scopeKey":"nativehex"},
+    "Review":{"status":"reviewed-source-model|generated-source-model","sourceValidation":"passed","editorialStatus":"reviewed|generated","scope":"optionalstring","method":"optional source-selection|provider-interpretation","contextSha256":"optional pinned evidence packet digest"},
+    "Block":"every block has id and type; optional evidenceIds/claimIds/conceptIds metadata",
+    "DiagramBlock":{"id":"blockid","type":"diagram","title":"string","caption":"string","nodes":[{"id":"localid","label":"string","description":"string","scopeId":"optionalnative","scopeKey":"optionalhex","evidenceIds":["ev-id"]}],"edges":[{"from":"localid","to":"localid","label":"string","kind":"optional"}]}
+  },
+  "blocks": {
+    "walkthrough":{"title":"string","introduction":"string","cases":[{"id":"slug","label":"string","provenance":"illustrative|source-inferred|observed","input":[{"label":"string","value":"string"}],"steps":[{"id":"slug","title":"string","explanation":"string","state":[{"label":"string","value":"string"}],"sourceEvidenceId":"ev-id","focusLines":["absolute source line"]}],"outcome":"string","evidenceIds":["ev-id"],"prediction":{"question":"string","choices":[{"id":"slug","label":"string","feedback":"string"}],"answerId":"choice id"}}]},
+    "paragraph":{"text":"string"},"list":{"title":"optionalstring","items":["string"],"ordered":false},"concepts":{"conceptIds":["concept:id"]},"diagram":"DiagramBlock","flow":{"flowId":"catalogid","title":"optionalstring","introduction":"optionalstring"},"source":{"evidenceId":"ev-id","title":"optionalstring","annotation":"string"},"finding":{"observationId":"catalogid","title":"optionalstring","context":"string"},"guarantee":{"guaranteeId":"catalogid"},"change":{"changeId":"change:id"},"checkpoint":{"question":"string","answer":"string","evidenceIds":["ev-id"]},"note":{"title":"string","text":"string","status":"optionalstring"},"explore":{"title":"string","description":"string","scopeId":"nativeid","scopeKey":"nativehex","lens":"optional structure|behavior|impact|guarantees","flowId":"optionalcatalogid"},"deep-dive":{"title":"string","summary":"string","paragraphs":["string"],"scopeId":"nativeid","scopeKey":"nativehex","evidenceIds":["ev-id"]}
+  },
+  "referenceEditionChapterIds":["chapter:meet-project","chapter:core-ideas","chapter:system-map","chapter:follow-operations","chapter:inside-systems","chapter:confidence","chapter:tradeoffs","chapter:make-change"]
+}

@@ -1,0 +1,5 @@
+record PathArgument { bytes: ByteRegion, count: UnsignedWord }
+record ParseCount { symbols: UnsignedWord, edges: UnsignedWord }
+record Counts { files: UnsignedWord, analyzed: UnsignedWord, unsupported: UnsignedWord, excluded: UnsignedWord, symbols: UnsignedWord, edges: UnsignedWord, bytes: UnsignedWord }
+const TEXT_LIMIT: UnsignedWord = 2097152
+const INVENTORY_LIMIT: UnsignedWord = 33554432

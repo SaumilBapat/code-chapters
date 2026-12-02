@@ -1,0 +1,37 @@
+/* Bookshop palette: warm paper, neutral ink and a restrained indigo accent. */
+:root {
+  color-scheme: light;
+  --cc-paper: #faf8f4;
+  --cc-surface: #fffefb;
+  --cc-soft: #eeedf7;
+  --cc-ink: #262630;
+  --cc-muted: #62616d;
+  --cc-accent: #433b85;
+  --cc-on-accent: #fffefb;
+  --cc-line: #d9d5cf;
+  --cc-warning: #8a411f;
+  --accent: var(--cc-accent);
+  --muted: var(--cc-muted);
+  --line: var(--cc-line);
+  color: var(--cc-ink);
+  background: var(--cc-paper);
+}
+::selection { color: #fff; background: #514699; }
+body { background: var(--cc-paper); }
+.rh-header, .lb-header, .bk-header, .pyr-header { background: var(--cc-surface); }
+.rh-brand, .lb-brand, .bk-brand, .pyr-brand { color: var(--cc-accent); }
+.rh-brand .bk-mark, .lb-brand .bk-mark, .bk-mark, .pyr-logo { background: transparent; }
+.rh-repository { box-shadow: 0 2px 8px #29233305; border-radius: 6px; border-top: 3px solid var(--cc-accent); }
+.rh-repository:hover { border-color: #aaa3cc; box-shadow: 0 6px 22px #2923330c; }
+.rh-introduction h1, .lb-cover h1 { color: var(--cc-ink); }
+.lb-cover h1 { letter-spacing: -.035em; }
+.rh-card-actions .rh-primary, .rh-primary, .bk-primary,
+.bk-cover-actions .bk-primary, .primary-button, .pe-submit,
+.cp-submit, .cp-primary, .pyr-primary { background: var(--cc-accent); color: var(--cc-on-accent); border-color: var(--cc-accent); }
+.rh-card-actions .rh-primary:hover, .bk-cover-actions .bk-primary:hover,
+.primary-button:hover:not(:disabled), .pe-submit:hover:not(:disabled) { background: #342b70; color: var(--cc-on-accent); }
+.pe-actions button[aria-pressed="true"] { color: var(--cc-accent); background: var(--cc-soft); border-color: #c2bcdf; }
+.pe-actions button[aria-pressed="true"] svg { fill: var(--cc-accent); }
+.pe-actions button:hover, .pe-close:hover { background: var(--cc-soft); color: var(--cc-accent); }
+.pe-dialog { box-shadow: 0 24px 90px #29233329; }
+.pe-dialog::backdrop { background: #211c3d66; }

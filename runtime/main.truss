@@ -1,0 +1,66 @@
+// Native Code Crawl runtime. Directory collection is adapted from Truss's
+// Apache-2.0 directory-manifest example, copyright Bret Taylor.
+function read_path_argument(index: UnsignedWord) -> Result<PathArgument, ManifestError>
+    imports P = Process, M = Memory effects { host_io } {
+    let mutable capacity: UnsignedWord = 256
+    while capacity <= 1048576 {
+        let mutable bytes = M.reserve(capacity)
+        if bytes.len != capacity { M.release(bytes); return Error(MemoryExhausted) }
+        match P.copy_argument(index, &mutable bytes) {
+            Present(count) => {
+                if count < 2 or count > bytes.len { M.release(bytes); return Error(InvalidInput) }
+                return Success(PathArgument { bytes: bytes, count: count })
+            },
+            Truncated => { M.release(bytes); capacity = capacity * 2 },
+            Missing => { M.release(bytes); return Error(InvalidInput) },
+        }
+    }
+    Error(InvalidInput)
+}
+
+
+function crawl(root: &Slice<UInt8>, inventory: &Slice<UInt8>) -> Result<(), ManifestError>
+    imports F = Files, M = Memory effects { host_io, read(root), read(inventory) } {
+    if F.write_all_output(&"{\"kind\":\"header\",\"schema\":\"code-crawl-truss-ndjson-v1\",\"engine\":\"truss-native\",\"analysisVersion\":\"lexical-v1\",\"scope\":") == false { return Error(IoFailure) }
+    if inventory.len == 0 { if json_string(&"filesystem-regular") == false { return Error(IoFailure) } } else { if json_string(&"git-tree") == false { return Error(IoFailure) } }
+    if F.write_all_output(&"}\n") == false { return Error(IoFailure) }
+    let state = if inventory.len == 0 { try collect_manifest(root) } else { try collect_git_manifest(root, inventory) }
+    let rows = state.rows
+    let paths = state.paths
+    defer release_storage(rows)
+    defer M.release(paths)
+    if write_analysis(root, &rows, &paths, state.excluded) { Success(()) } else { Error(IoFailure) }
+}
+
+function invoke() -> Result<(), ManifestError>
+    imports P = Process, B = Bytes, M = Memory effects { host_io } {
+    let count = P.argument_count()
+    if count != 3 and count != 4 { return Error(InvalidInput) }
+    let mutable command: [UInt8; 6] = [0; 6]
+    let command_size = match P.copy_argument(1, &mutable command) {
+        Present(size) => size, Missing => { return Error(InvalidInput) }, Truncated => { return Error(InvalidInput) },
+    }
+    if command_size != 6 or B.starts_with(&command, 0, &"crawl\0") == false { return Error(InvalidInput) }
+    let root = try read_path_argument(2)
+    let root_bytes = root.bytes
+    defer M.release(root_bytes)
+    if count == 3 { return crawl(&root_bytes[0..root.count], &"") }
+    let input = try read_path_argument(3)
+    let input_path = input.bytes
+    defer M.release(input_path)
+    let inventory = try load_file(&input_path[0..input.count], INVENTORY_LIMIT)
+    defer M.release(inventory)
+    crawl(&root_bytes[0..root.count], &inventory)
+}
+
+function main() -> UInt8 imports F = Files effects { host_io } {
+    match invoke() {
+        Success(_) => 0,
+        Error(reason) => match reason {
+            InvalidInput => { F.write_all_error(&"Usage: code-crawl-truss-runtime crawl ROOT [GIT_TREE_INVENTORY]\nInventory must be exact git ls-tree -rz --full-tree COMMIT bytes; 32MiB maximum.\n"); 2 },
+            IoFailure => { F.write_all_error(&"Crawl I/O failed; discard partial output.\n"); 3 },
+            MemoryExhausted => { F.write_all_error(&"Crawl storage exhausted; discard partial output.\n"); 4 },
+            InconsistentTree => { F.write_all_error(&"Source snapshot changed or inventory was malformed; discard partial output.\n"); 5 },
+        },
+    }
+}

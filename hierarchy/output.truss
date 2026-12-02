@@ -1,0 +1,271 @@
+record OutputSpec { node: UInt64, hashStart: UInt64, totalEdges: UInt64 }
+function raw_field(output: &mutable Slice<UInt8>, at: UInt64, input: &Slice<UInt8>, name: &Slice<UInt8>) -> UInt64 effects {write(output),read(input),read(name)} {
+    let span=member(input,name)
+    if span.found {append(output,at,&input[span.start..span.end])} else {append(output,at,&"null")}
+}
+function node_id(output: &mutable Slice<UInt8>, at: UInt64, nodes: &Slice<Node>, strings: &Slice<UInt8>, node: UInt64) -> UInt64 effects {write(output),read(nodes),read(strings)} {
+    if node>=nodes.len {return append(output,at,&"null")}
+    let value=nodes[node]
+    if value.id>strings.len or value.size>strings.len-value.id {return 0}
+    quote(&strings[value.id..value.id+value.size],output,at)
+}
+function node_key(output: &mutable Slice<UInt8>, at: UInt64, nodes: &Slice<Node>, strings: &Slice<UInt8>, node: UInt64) -> UInt64 effects {write(output),read(nodes),read(strings)} {
+    if node>=nodes.len {return append(output,at,&"null")}
+    let value=nodes[node]
+    if value.id>strings.len or value.size>strings.len-value.id {return 0}
+    let start=append(output,at,&"\"")
+    let end=hexadecimal(output,start,&strings[value.id..value.id+value.size])
+    append(output,end,&"\"")
+}
+function kind_text(output: &mutable Slice<UInt8>, at: UInt64, level: UInt64) -> UInt64 effects {write(output)} {
+    if level==0 {return append(output,at,&"\"purpose\"")}
+    if level==1 {return append(output,at,&"\"area\"")}
+    if level==2 {return append(output,at,&"\"subsystem\"")}
+    if level==3 {return append(output,at,&"\"component\"")}
+    if level==4 {return append(output,at,&"\"file\"")}
+    append(output,at,&"\"symbol\"")
+}
+function source_summary(facts: &Slice<Fact>, input: &Slice<UInt8>, output: &mutable Slice<UInt8>, at: UInt64, node: UInt64) -> UInt64 effects {read(facts),read(input),write(output)} {
+    if node>=facts.len {return at}
+    let fact=facts[node]
+    let file=fact.source
+    if file>=facts.len {return at}
+    let fileFact=facts[file]
+    if fileFact.raw>input.len or fileFact.rawSize>input.len-fileFact.raw or fact.raw>input.len or fact.rawSize>input.len-fact.raw {return 0}
+    let mutable used=append(output,at,&",\"source\":{\"path\":")
+    used=raw_field(output,used,&input[fileFact.raw..fileFact.raw+fileFact.rawSize],&"\"path\"")
+    used=append(output,used,&",\"sha256\":")
+    used=raw_field(output,used,&input[fileFact.raw..fileFact.raw+fileFact.rawSize],&"\"sha256\"")
+    used=append(output,used,&",\"line\":")
+    used=if node==file {numeric(output,used,1)} else {raw_field(output,used,&input[fact.raw..fact.raw+fact.rawSize],&"\"line\"")}
+    if node!=file {
+        used=append(output,used,&",\"start\":")
+        used=raw_field(output,used,&input[fact.raw..fact.raw+fact.rawSize],&"\"start\"")
+        used=append(output,used,&",\"end\":")
+        used=raw_field(output,used,&input[fact.raw..fact.raw+fact.rawSize],&"\"end\"")
+    }
+    used=append(output,used,&",\"analysis\":")
+    used=raw_field(output,used,&input[fileFact.raw..fileFact.raw+fileFact.rawSize],&"\"analysis\"")
+    append(output,used,&"}")
+}
+function node_summary(nodes: &Slice<Node>, facts: &Slice<Fact>, strings: &Slice<UInt8>, input: &Slice<UInt8>, output: &mutable Slice<UInt8>, at: UInt64, node: UInt64) -> UInt64 effects {read(nodes),read(facts),read(strings),read(input),write(output)} {
+    if node>=nodes.len or node>=facts.len {return 0}
+    let value=nodes[node]
+    let fact=facts[node]
+    let mutable used=append(output,at,&"{\"id\":")
+    used=node_id(output,used,nodes,strings,node)
+    used=append(output,used,&",\"key\":")
+    used=node_key(output,used,nodes,strings,node)
+    used=append(output,used,&",\"parentId\":")
+    used=node_id(output,used,nodes,strings,value.parent)
+    used=append(output,used,&",\"parentKey\":")
+    used=node_key(output,used,nodes,strings,value.parent)
+    used=append(output,used,&",\"level\":")
+    used=numeric(output,used,value.level)
+    used=append(output,used,&",\"kind\":")
+    used=kind_text(output,used,value.level)
+    used=append(output,used,&",\"label\":")
+    if value.label>strings.len or value.labelSize>strings.len-value.label {return 0}
+    used=quote(&strings[value.label..value.label+value.labelSize],output,used)
+    used=append(output,used,&",\"method\":")
+    used=if value.level==5 {append(output,used,&"\"lexical-token\"")} else {if value.level==4 {append(output,used,&"\"source-inventory\"")} else {append(output,used,&"\"reviewed-source-rule-v1\"")}}
+    used=append(output,used,&",\"description\":")
+    used=if value.level==5 {append(output,used,&"\"Lexically identified declaration; source span is inspectable. This does not imply a runtime call graph.\"")} else {
+        if value.level==4 {append(output,used,&"\"Canonical inventory file with exact source hash and lexical declarations.\"")} else {append(output,used,&"\"Responsibility grouping from reviewed path and source-name rules. Counts cover every canonical descendant file exactly once.\"")}
+    }
+    used=append(output,used,&",\"hasChildren\":")
+    used=if value.first==NONE {append(output,used,&"false")} else {append(output,used,&"true")}
+    used=append(output,used,&",\"fileCount\":")
+    used=numeric(output,used,fact.files)
+    used=append(output,used,&",\"symbolCount\":")
+    used=numeric(output,used,fact.symbols)
+    if value.level>=4 {used=source_summary(facts,input,output,used,node)}
+    append(output,used,&"}")
+}
+function relation_text(output: &mutable Slice<UInt8>, at: UInt64, kind: UInt64) -> UInt64 effects {write(output)} {
+    if kind==1 {return append(output,at,&"\"imports\"")}
+    if kind==2 {return append(output,at,&"\"requires\"")}
+    if kind==3 {return append(output,at,&"\"binds-provider\"")}
+    if kind==4 {return append(output,at,&"\"implements\"")}
+    if kind==5 {return append(output,at,&"\"published-evidence-for\"")}
+    if kind==6 {return append(output,at,&"\"declares-package\"")}
+    append(output,at,&"\"belongs-to-package\"")
+}
+function emit_relations(nodes: &Slice<Node>, strings: &Slice<UInt8>, edges: &Slice<Edge>, aggregates: &Slice<Aggregate>, links: &Slice<Link>, input: &Slice<UInt8>, output: &mutable Slice<UInt8>, spec: OutputSpec) -> UInt64 effects {read(nodes),read(strings),read(edges),read(aggregates),read(links),read(input),write(output)} {
+    // spec.node is the linked-list head; spec.hashStart is the output cursor.
+    let mutable current=spec.node
+    let mutable used=append(output,spec.hashStart,&"[")
+    let mutable comma=false
+    while current<aggregates.len {
+        let aggregate=aggregates[current]
+        if comma {used=append(output,used,&",")};comma=true
+        used=append(output,used,&"{\"id\":\"rollup:")
+        let scopeNode=nodes[aggregate.scope]
+        let sourceNode=nodes[aggregate.source]
+        let targetNode=nodes[aggregate.target]
+        used=hexadecimal(output,used,&strings[scopeNode.id..scopeNode.id+scopeNode.size])
+        used=append(output,used,&":")
+        used=numeric(output,used,aggregate.kind)
+        used=append(output,used,&":")
+        used=hexadecimal(output,used,&strings[sourceNode.id..sourceNode.id+sourceNode.size])
+        used=append(output,used,&":")
+        used=hexadecimal(output,used,&strings[targetNode.id..targetNode.id+targetNode.size])
+        used=append(output,used,&"\",\"source\":")
+        used=node_id(output,used,nodes,strings,aggregate.source)
+        used=append(output,used,&",\"target\":")
+        used=node_id(output,used,nodes,strings,aggregate.target)
+        used=append(output,used,&",\"kind\":")
+        used=relation_text(output,used,aggregate.kind)
+        used=append(output,used,&",\"count\":")
+        used=numeric(output,used,aggregate.count)
+        used=append(output,used,&",\"method\":\"declared-rollup-v1\",\"resolution\":\"nominal-family-candidate\",\"support\":[")
+        let mutable link=aggregate.first
+        let mutable supportComma=false
+        while link<links.len {
+            let edge=links[link].edge
+            if edge>=edges.len {return 0}
+            let raw=edges[edge]
+            if raw.raw>input.len or raw.size>input.len-raw.raw {return 0}
+            if supportComma {used=append(output,used,&",")};supportComma=true
+            used=raw_field(output,used,&input[raw.raw..raw.raw+raw.size],&"\"id\"")
+            link=links[link].next
+        }
+        used=append(output,used,&"]}")
+        current=aggregate.next
+    }
+    append(output,used,&"]")
+}
+function emit_supports(edges: &Slice<Edge>, aggregates: &Slice<Aggregate>, links: &Slice<Link>, input: &Slice<UInt8>, output: &mutable Slice<UInt8>, head: UInt64, at: UInt64) -> UInt64 effects {read(edges),read(aggregates),read(links),read(input),write(output)} {
+    let mutable current=head
+    let mutable used=append(output,at,&"[")
+    let mutable comma=false
+    while current<aggregates.len {
+        let aggregate=aggregates[current]
+        let mutable link=aggregate.first
+        while link<links.len {
+            let edge=links[link].edge
+            if edge>=edges.len {return 0}
+            let raw=edges[edge]
+            if raw.raw>input.len or raw.size>input.len-raw.raw {return 0}
+            if comma {used=append(output,used,&",")};comma=true
+            used=append(output,used,&input[raw.raw..raw.raw+raw.size])
+            link=links[link].next
+        }
+        current=aggregate.next
+    }
+    append(output,used,&"]")
+}
+function neighbors(nodes: &Slice<Node>, facts: &Slice<Fact>, strings: &Slice<UInt8>, aggregates: &Slice<Aggregate>, input: &Slice<UInt8>, output: &mutable Slice<UInt8>, spec: OutputSpec) -> UInt64 effects {read(nodes),read(facts),read(strings),read(aggregates),read(input),write(output)} {
+    let mutable current=facts[spec.node].relations
+    let mutable seen: [UInt64;4096]=[0;4096]
+    let mutable count: UInt64=0
+    let mutable used=append(output,spec.hashStart,&"[")
+    while current<aggregates.len {
+        let relation=aggregates[current]
+        let endpoints: [UInt64;2]=[relation.source,relation.target]
+        let mutable at: UInt64=0
+        while at<2 {
+            let node=endpoints[at]
+            if node<nodes.len and node!=spec.node and nodes[node].parent!=spec.node {
+                let mutable found=false
+                let mutable search: UInt64=0
+                while search<count {if seen[search]==node {found=true};search=search+1}
+                if found==false {
+                    if count>=seen.len {return 0}
+                    seen[count]=node
+                    if count>0 {used=append(output,used,&",")}
+                    count=count+1
+                    used=node_summary(nodes,facts,strings,input,output,used,node)
+                }
+            }
+            at=at+1
+        }
+        current=relation.next
+    }
+    append(output,used,&"]")
+}
+function emit_scope(nodes: &Slice<Node>, facts: &Slice<Fact>, strings: &Slice<UInt8>, edges: &Slice<Edge>, aggregates: &Slice<Aggregate>, links: &Slice<Link>, input: &Slice<UInt8>, spec: OutputSpec) -> Bool imports M=Memory,F=Files effects {host_io,read(nodes),read(facts),read(strings),read(edges),read(aggregates),read(links),read(input)} {
+    if spec.node>=nodes.len or spec.node>=facts.len or spec.hashStart>strings.len or 64>strings.len-spec.hashStart {return false}
+    let mutable output=M.reserve(16777216)
+    defer M.release(output)
+    if output.len!=16777216 {return false}
+    let mutable used=append(&mutable output,0,&"{\"kind\":\"scope\",\"key\":")
+    used=node_key(&mutable output,used,nodes,strings,spec.node)
+    used=append(&mutable output,used,&",\"scope\":{\"schema\":\"code-crawl-scope-v1\",\"snapshotSha256\":")
+    used=quote(&strings[spec.hashStart..spec.hashStart+64],&mutable output,used)
+    used=append(&mutable output,used,&",\"node\":")
+    used=node_summary(nodes,facts,strings,input,&mutable output,used,spec.node)
+    used=append(&mutable output,used,&",\"ancestors\":[")
+    let mutable parents: [UInt64;6]=[NONE;6]
+    let mutable count: UInt64=0
+    let mutable parent=nodes[spec.node].parent
+    while parent<nodes.len and count<parents.len {parents[count]=parent;count=count+1;parent=nodes[parent].parent}
+    let mutable comma=false
+    while count>0 {count=count-1;if comma {used=append(&mutable output,used,&",")};comma=true;used=node_summary(nodes,facts,strings,input,&mutable output,used,parents[count])}
+    used=append(&mutable output,used,&"],\"children\":[")
+    let mutable child=nodes[spec.node].first
+    comma=false
+    while child<nodes.len {if comma {used=append(&mutable output,used,&",")};comma=true;used=node_summary(nodes,facts,strings,input,&mutable output,used,child);child=facts[child].next}
+    used=append(&mutable output,used,&"],\"neighbors\":")
+    used=neighbors(nodes,facts,strings,aggregates,input,&mutable output,OutputSpec{node:spec.node,hashStart:used,totalEdges:0})
+    used=append(&mutable output,used,&",\"relations\":")
+    used=emit_relations(nodes,strings,edges,aggregates,links,input,&mutable output,OutputSpec{node:facts[spec.node].relations,hashStart:used,totalEdges:0})
+    used=append(&mutable output,used,&",\"evidence\":{\"method\":\"declared-source-evidence\",\"records\":")
+    used=emit_supports(edges,aggregates,links,input,&mutable output,facts[spec.node].relations,used)
+    if nodes[spec.node].level>=4 {
+        let fact=facts[spec.node]
+        if fact.raw>input.len or fact.rawSize>input.len-fact.raw {return false}
+        used=append(&mutable output,used,&",\"sourceRecord\":")
+        used=append(&mutable output,used,&input[fact.raw..fact.raw+fact.rawSize])
+        let file=fact.source
+        if file<facts.len {
+            let source=facts[file]
+            if source.raw>input.len or source.rawSize>input.len-source.raw {return false}
+            used=append(&mutable output,used,&",\"fileRecord\":")
+            used=append(&mutable output,used,&input[source.raw..source.raw+source.rawSize])
+        }
+    }
+    used=append(&mutable output,used,&"},\"references\":[")
+    let mutable edge=if nodes[spec.node].level==4 {facts[spec.node].references} else {NONE}
+    comma=false
+    while edge<edges.len {
+        let raw=edges[edge]
+        if raw.raw>input.len or raw.size>input.len-raw.raw {return false}
+        if comma {used=append(&mutable output,used,&",")};comma=true
+        used=append(&mutable output,used,&input[raw.raw..raw.raw+raw.size])
+        edge=raw.next
+    }
+    used=append(&mutable output,used,&"]}}\n")
+    used>0 and used<=output.len and F.write_all_output(&output[0..used])
+}
+function emit_manifest(nodes: &Slice<Node>, facts: &Slice<Fact>, strings: &Slice<UInt8>, input: &Slice<UInt8>, spec: OutputSpec) -> Bool imports M=Memory,F=Files effects {host_io,read(nodes),read(facts),read(strings),read(input)} {
+    if nodes.len==0 or facts.len==0 or spec.hashStart>strings.len or 64>strings.len-spec.hashStart {return false}
+    let mutable output=M.reserve(8388608)
+    defer M.release(output)
+    if output.len!=8388608 {return false}
+    let mutable used=append(&mutable output,0,&"{\"kind\":\"manifest\",\"manifest\":{\"schema\":\"code-crawl-hierarchy-v1\",\"engine\":\"truss-native\",\"snapshotSha256\":")
+    used=quote(&strings[spec.hashStart..spec.hashStart+64],&mutable output,used)
+    used=append(&mutable output,used,&",\"rootId\":")
+    used=node_id(&mutable output,used,nodes,strings,0)
+    used=append(&mutable output,used,&",\"rootKey\":")
+    used=node_key(&mutable output,used,nodes,strings,0)
+    used=append(&mutable output,used,&",\"levels\":[\"purpose\",\"area\",\"subsystem\",\"component\",\"file\",\"symbol\"],\"summary\":{\"files\":")
+    used=numeric(&mutable output,used,facts[0].files)
+    used=append(&mutable output,used,&",\"symbols\":")
+    used=numeric(&mutable output,used,facts[0].symbols)
+    used=append(&mutable output,used,&",\"edges\":")
+    used=numeric(&mutable output,used,spec.totalEdges)
+    used=append(&mutable output,used,&",\"nodes\":")
+    used=numeric(&mutable output,used,facts[0].rawSize)
+    used=append(&mutable output,used,&",\"aggregateRelations\":")
+    used=numeric(&mutable output,used,facts[0].source)
+    used=append(&mutable output,used,&"},\"groupingMethod\":\"reviewed-source-rule-v1\",\"relationMethod\":\"declared-rollup-v1\",\"semanticCompleteness\":false,\"lookup\":[")
+    let mutable node: UInt64=0
+    let mutable comma=false
+    while node<facts[0].rawSize and node<nodes.len {
+        if nodes[node].level<4 {if comma {used=append(&mutable output,used,&",")};comma=true;used=node_summary(nodes,facts,strings,input,&mutable output,used,node)}
+        node=node+1
+    }
+    used=append(&mutable output,used,&"]}}\n")
+    used>0 and used<=output.len and F.write_all_output(&output[0..used])
+}

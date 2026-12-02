@@ -1,0 +1,1 @@
+{"title": "Bounded sample", "summary": "A deterministic test provider response.", "responsibilities": ["Demonstrate process and artifact boundaries."], "dependencies": [], "risks": ["This fixture is not live AI analysis."], "evidence": [{"path": "main.truss", "line": 1, "reason": "Fixture source."}], "useCases": [], "components": []}

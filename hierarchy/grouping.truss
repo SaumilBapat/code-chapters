@@ -1,0 +1,142 @@
+// These are reviewed physical-responsibility rules, not compiler ownership claims.
+function prefix(input: &Slice<UInt8>, expected: &Slice<UInt8>) -> Bool imports B=Bytes effects {read(input),read(expected)} {B.starts_with(input,0,expected)}
+function directory_end(path: &Slice<UInt8>, ordinal: UInt64) -> UInt64 effects {read(path)} {
+    let mutable at: UInt64=0
+    let mutable seen: UInt64=0
+    while at<path.len {
+        if path[at]=='/' {seen=seen+1;if seen==ordinal {return at}}
+        at=at+1
+    }
+    path.len
+}
+function basename_start(path: &Slice<UInt8>) -> UInt64 effects {read(path)} {
+    let mutable start: UInt64=0
+    let mutable at: UInt64=0
+    while at<path.len {if path[at]=='/' {start=at+1};at=at+1}
+    start
+}
+function stem_end(path: &Slice<UInt8>, start: UInt64) -> UInt64 effects {read(path)} {
+    let mutable at=start
+    while at<path.len {if path[at]=='.' {return at};at=at+1}
+    path.len
+}
+function compiler_role(name: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> UInt64 effects {read(name),write(output)} {
+    if prefix(name,&"package_proof") or prefix(name,&"proof") or prefix(name,&"portable") or prefix(name,&"linear") {return append(output,0,&"proof")}
+    if prefix(name,&"parser") or prefix(name,&"parse") or prefix(name,&"lexer") or prefix(name,&"syntax") or prefix(name,&"types") or prefix(name,&"generic") or prefix(name,&"scope") or prefix(name,&"constant") {return append(output,0,&"front-end")}
+    if prefix(name,&"package") or prefix(name,&"resolution") or prefix(name,&"source_files") or prefix(name,&"manifest") or prefix(name,&"workspace") {return append(output,0,&"packages")}
+    if prefix(name,&"codegen") or prefix(name,&"asm") or prefix(name,&"ir") or prefix(name,&"emit") or prefix(name,&"encode") or prefix(name,&"elf") or prefix(name,&"macho") or prefix(name,&"amd64") or prefix(name,&"frame") or prefix(name,&"register") or prefix(name,&"layout") or prefix(name,&"native") {return append(output,0,&"native-code")}
+    append(output,0,&"host-runtime")
+}
+function compiler_component(name: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> UInt64 effects {read(name),write(output)} {
+    if prefix(name,&"package_proof") {return append(output,0,&"package-proof")}
+    if prefix(name,&"proof_cache") {return append(output,0,&"proof-cache")}
+    if prefix(name,&"portable_affine") {return append(output,0,&"portable-affine")}
+    if prefix(name,&"portable_") {return append(output,0,&"portable-judgments")}
+    if prefix(name,&"proof_") or equal(name,&"proof") {return append(output,0,&"proof-search")}
+    if prefix(name,&"parser") or prefix(name,&"parse_") {return append(output,0,&"parser")}
+    if prefix(name,&"package_") {return append(output,0,&"package-resolution")}
+    if prefix(name,&"codegen") {return append(output,0,&"code-generation")}
+    if prefix(name,&"native_") {return append(output,0,&"native-linking")}
+    let mutable at: UInt64=0
+    while at<name.len and at<output.len {output[at]=if name[at]=='_' {'-'} else {name[at]};at=at+1}
+    if at==name.len {at} else {0}
+}
+function grouped_node(nodes: &mutable Slice<Node>, facts: &mutable Slice<Fact>, entries: &mutable Slice<Entry>, strings: &mutable Slice<UInt8>, id: &Slice<UInt8>, label: &Slice<UInt8>, parent: UInt64, level: UInt64) -> UInt64 effects {read(nodes),write(nodes),read(facts),write(facts),read(entries),write(entries),read(strings),write(strings),read(id),read(label)} {
+    ensure_node(nodes,facts,entries,strings,id,label,Spec{parent:parent,level:level,raw:0,rawSize:0,source:NONE})
+}
+function ingest_file(nodes: &mutable Slice<Node>, facts: &mutable Slice<Fact>, entries: &mutable Slice<Entry>, strings: &mutable Slice<UInt8>, input: &Slice<UInt8>, raw: UInt64) -> Bool effects {read(nodes),write(nodes),read(facts),write(facts),read(entries),write(entries),read(strings),write(strings),read(input)} {
+    let mutable path: [UInt8;4096]=[0;4096]
+    let count=field(input,&"\"path\"",&mutable path)
+    if count==0 or count>path.len {return false}
+    let first=directory_end(&path[0..count],1)
+    let second=directory_end(&path[0..count],2)
+    let third=directory_end(&path[0..count],3)
+    let base=basename_start(&path[0..count])
+    let end=stem_end(&path[0..count],base)
+    let mutable area: [UInt8;4096]=[0;4096]
+    let areaSize=if first==count {append(&mutable area,0,&"repository")} else {append(&mutable area,0,&path[0..first])}
+    let mutable id: [UInt8;8192]=[0;8192]
+    let a=append(&mutable id,0,&"area:")
+    let aEnd=append(&mutable id,a,&area[0..areaSize])
+    let areaNode=grouped_node(nodes,facts,entries,strings,&id[0..aEnd],&area[0..areaSize],0,1)
+    if areaNode==NONE {return false}
+    let mutable subsystem: [UInt8;4096]=[0;4096]
+    let mutable component: [UInt8;4096]=[0;4096]
+    let isCompiler=equal(&area[0..areaSize],&"compiler") or equal(&area[0..areaSize],&"bootstrap")
+    let subsystemSize=if isCompiler {compiler_role(&path[base..end],&mutable subsystem)} else {
+        if second<count {append(&mutable subsystem,0,&path[first+1..second])} else {append(&mutable subsystem,0,&"metadata")}
+    }
+    let componentSize=if isCompiler {compiler_component(&path[base..end],&mutable component)} else {
+        if third<count {append(&mutable component,0,&path[second+1..third])} else {append(&mutable component,0,&subsystem[0..subsystemSize])}
+    }
+    let s=append(&mutable id,0,&"subsystem:")
+    let s1=append(&mutable id,s,&area[0..areaSize])
+    let s2=append(&mutable id,s1,&"/")
+    let sEnd=append(&mutable id,s2,&subsystem[0..subsystemSize])
+    let subsystemNode=grouped_node(nodes,facts,entries,strings,&id[0..sEnd],&subsystem[0..subsystemSize],areaNode,2)
+    if subsystemNode==NONE {return false}
+    let c=append(&mutable id,0,&"component:")
+    let c1=append(&mutable id,c,&area[0..areaSize])
+    let c2=append(&mutable id,c1,&"/")
+    let c3=if isCompiler {c2} else {append(&mutable id,c2,&subsystem[0..subsystemSize])}
+    let c4=if isCompiler {c3} else {append(&mutable id,c3,&"/")}
+    let cEnd=append(&mutable id,c4,&component[0..componentSize])
+    let componentNode=grouped_node(nodes,facts,entries,strings,&id[0..cEnd],&component[0..componentSize],subsystemNode,3)
+    if componentNode==NONE {return false}
+    let idSize=field(input,&"\"id\"",&mutable id)
+    if idSize==0 {return false}
+    if find(&entries,&strings,&id[0..idSize])!=NONE {return false}
+    let file=ensure_node(nodes,facts,entries,strings,&id[0..idSize],&path[base..count],Spec{parent:componentNode,level:4,raw:raw,rawSize:input.len,source:NONE})
+    if file==NONE {return false}
+    let mutable fact=facts[file];fact.source=file;facts[file]=fact
+    add_count(&nodes,facts,file,1,0)
+    true
+}
+function source_file(entries: &Slice<Entry>, strings: &Slice<UInt8>, input: &Slice<UInt8>) -> UInt64 effects {read(entries),read(strings),read(input)} {
+    let mutable path: [UInt8;4096]=[0;4096]
+    let count=field(input,&"\"file\"",&mutable path)
+    if count==0 or count>path.len {return NONE}
+    let mutable id: [UInt8;8192]=[0;8192]
+    let start=append(&mutable id,0,&"file:")
+    let end=append(&mutable id,start,&path[0..count])
+    find(entries,strings,&id[0..end])
+}
+function ingest_symbol(nodes: &mutable Slice<Node>, facts: &mutable Slice<Fact>, entries: &mutable Slice<Entry>, strings: &mutable Slice<UInt8>, input: &Slice<UInt8>, raw: UInt64) -> Bool effects {read(nodes),write(nodes),read(facts),write(facts),read(entries),write(entries),read(strings),write(strings),read(input)} {
+    let file=source_file(&entries,&strings,input)
+    if file==NONE {return false}
+    let mutable id: [UInt8;8192]=[0;8192]
+    let idSize=field(input,&"\"id\"",&mutable id)
+    let mutable name: [UInt8;4096]=[0;4096]
+    let nameSize=field(input,&"\"name\"",&mutable name)
+    if idSize==0 or nameSize==0 {return false}
+    if find(&entries,&strings,&id[0..idSize])!=NONE {return false}
+    let node=ensure_node(nodes,facts,entries,strings,&id[0..idSize],&name[0..nameSize],Spec{parent:file,level:5,raw:raw,rawSize:input.len,source:file})
+    if node==NONE {return false}
+    add_count(&nodes,facts,node,0,1)
+    true
+}
+function ingest_package(nodes: &Slice<Node>, facts: &mutable Slice<Fact>, entries: &mutable Slice<Entry>, strings: &mutable Slice<UInt8>, input: &Slice<UInt8>) -> Bool effects {read(nodes),read(facts),write(facts),read(entries),write(entries),read(strings),write(strings),read(input)} {
+    let file=source_file(&entries,&strings,input)
+    if file>=nodes.len {return false}
+    let target=nodes[file].parent
+    let mutable id: [UInt8;8192]=[0;8192]
+    let idSize=field(input,&"\"id\"",&mutable id)
+    if idSize==0 {return false}
+    index_text(entries,strings,facts,&id[0..idSize],target)
+}
+function ingest(nodes: &mutable Slice<Node>, facts: &mutable Slice<Fact>, entries: &mutable Slice<Entry>, strings: &mutable Slice<UInt8>, input: &Slice<UInt8>) -> Bool effects {read(nodes),write(nodes),read(facts),write(facts),read(entries),write(entries),read(strings),write(strings),read(input)} {
+    let mutable at: UInt64=0
+    while at<input.len {
+        let start=at
+        while at<input.len and input[at]!='\n' {at=at+1}
+        let mutable kind: [UInt8;32]=[0;32]
+        let size=field(&input[start..at],&"\"kind\"",&mutable kind)
+        let mutable ok=true
+        if equal(&kind[0..size],&"file") {ok=ingest_file(nodes,facts,entries,strings,&input[start..at],start)}
+        if equal(&kind[0..size],&"symbol") {ok=ingest_symbol(nodes,facts,entries,strings,&input[start..at],start)}
+        if equal(&kind[0..size],&"package") {ok=ingest_package(&nodes,facts,entries,strings,&input[start..at])}
+        if ok==false {return false}
+        if at<input.len {at=at+1}
+    }
+    true
+}

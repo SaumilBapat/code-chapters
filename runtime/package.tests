@@ -1,0 +1,6 @@
+lexer at tests/lexer with . run tracked
+lexer-replay at tests/lexer with . replay
+reject-span at tests/reject-span with . reject proof.assertion
+bounds at tests/bounds with . run tracked
+bounds-replay at tests/bounds with . replay
+reject-bounds at tests/reject-bounds with . reject proof.call-precondition

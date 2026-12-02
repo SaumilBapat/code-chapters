@@ -1,0 +1,16 @@
+/.tools/
+/.local/
+/.state/
+/artifacts/
+**/build/
+**/node_modules/
+web/dist/
+**/packages/truss/
+**/packages/.proof-catalog
+**/__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+*.sqlite3*
+.DS_Store

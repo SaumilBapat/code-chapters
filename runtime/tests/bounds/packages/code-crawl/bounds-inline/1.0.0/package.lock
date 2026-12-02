@@ -1,0 +1,5 @@
+truss-bootstrap-lock-v2
+target aarch64-apple-darwin
+package code-crawl/bounds-inline ca137c2b8309e146f1aea243d749e57654af8254d57ec8e23dd93589d5ca3bef
+implemented-contract Bounds code-crawl/bounds 1.0.0 a7cd3093e29d1c1f820877ca0b82902c0ed3df4dd5a24febd6fa367e5284eaf5 2fc1610ee5684bef88817f6ccce76ebf461d1ad898ee87adaa981e9328548595
+proof code-crawl/bounds 1.0.0 e4d407c08fd9ce6ce42b3373fee4d41e2ec8687c7b51773c763bfc5a13c35f3a

@@ -1,0 +1,3 @@
+package "code-crawl/bounds-inline" {
+    requires Bounds from "code-crawl/bounds" version "1.0.0"
+}

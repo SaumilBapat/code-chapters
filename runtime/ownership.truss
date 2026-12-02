@@ -1,0 +1,59 @@
+function basename_is(path: &Slice<UInt8>, name: &Slice<UInt8>) -> Bool effects { read(path), read(name) } {
+    if ends_with(path, name) == false { return false }
+    path.len == name.len or (path.len > name.len and path[path.len - name.len - 1] == '/')
+}
+function manifest_name_length(path: &Slice<UInt8>) -> UnsignedWord effects { read(path) } {
+    if basename_is(path, &"package.truss") { return 13 }
+    if basename_is(path, &"package.json") { return 12 }
+    if basename_is(path, &"Cargo.toml") { return 10 }
+    if basename_is(path, &"pyproject.toml") { return 14 }
+    if basename_is(path, &"go.mod") { return 6 }
+    0
+}
+record PackageOwner { offset: UnsignedWord, length: UnsignedWord, directory_length: UnsignedWord }
+function owner_index(rows: &Slice<EntryRow>, paths: &Slice<UInt8>) -> Result<Storage<PackageOwner>, ManifestError>
+    imports V = Vec effects { host_io, read(rows), read(paths) } {
+    let mutable owners = match V.with_capacity<PackageOwner>(rows.len) { Success(owner) => owner, Error(_) => { return Error(MemoryExhausted) } }
+    let mutable index: UnsignedWord = 0
+    while index < rows.len {
+        let row = rows[index]
+        if row.offset > paths.len or row.length > paths.len - row.offset { release_storage(owners); return Error(InconsistentTree) }
+        let name_length = manifest_name_length(&paths[row.offset..row.offset + row.length])
+        if name_length > 0 and name_length <= row.length {
+            if initialize_next(owners, PackageOwner { offset: row.offset, length: row.length, directory_length: row.length - name_length }) == false { release_storage(owners); return Error(MemoryExhausted) }
+        }
+        index = index + 1
+    }
+    Success(owners)
+}
+function nearest_manifest(path: &Slice<UInt8>, owners: &Slice<PackageOwner>, paths: &Slice<UInt8>) -> UnsignedWord
+    imports B = Bytes effects { read(path), read(owners), read(paths) } {
+    let mutable best = owners.len
+    let mutable longest: UnsignedWord = 0
+    let mutable index: UnsignedWord = 0
+    while index < owners.len {
+        let row = owners[index]
+        if row.offset <= paths.len and row.directory_length <= paths.len - row.offset {
+            if row.directory_length >= longest and row.directory_length <= path.len
+                and B.starts_with(path, 0, &paths[row.offset..row.offset + row.directory_length]) {
+                best = index; longest = row.directory_length
+            }
+        }
+        index = index + 1
+    }
+    best
+}
+function write_ownership(path: &Slice<UInt8>, owners: &Slice<PackageOwner>, paths: &Slice<UInt8>) -> Result<UnsignedWord, ManifestError>
+    imports B = Bytes effects { host_io, read(path), read(owners), read(paths) } {
+    let owner = nearest_manifest(path, owners, paths)
+    if owner >= owners.len { return Success(0) }
+    let row = owners[owner]
+    if row.offset > paths.len or row.length > paths.len - row.offset { return Error(InconsistentTree) }
+    if row.length == path.len and B.starts_with(path, 0, &paths[row.offset..row.offset + row.length]) { return Success(0) }
+    if write_edge(path, &"belongs-to-package", &paths[row.offset..row.offset + row.length], &"file:", EdgePlace { at: 0, line: 1, target_offset: 0, symbolic: false, resolved: true }) == false { return Error(IoFailure) }
+    if basename_is(path, &"package.proof") {
+        if write_edge(path, &"published-evidence-for", &paths[row.offset..row.offset + row.length], &"file:", EdgePlace { at: 0, line: 1, target_offset: 0, symbolic: false, resolved: true }) == false { return Error(IoFailure) }
+        return Success(2)
+    }
+    Success(1)
+}

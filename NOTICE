@@ -1,0 +1,9 @@
+Repository guide software
+Copyright 2026 Saumil Bapat
+
+This product includes code adapted from Truss, Copyright Bret Taylor,
+licensed under the Apache License, Version 2.0. See runtime/THIRD_PARTY_NOTICES.txt
+and runtime/third-party/truss-LICENSE.md. The Truss toolchain and standard library
+are obtained separately from their pinned public upstream source.
+
+Browser dependencies retain their individual licenses; see THIRD_PARTY_NOTICES.md.

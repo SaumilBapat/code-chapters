@@ -1,0 +1,9 @@
+contract Bounds {
+    function contains(start: UnsignedWord, end: UnsignedWord, extent: UnsignedWord) -> Bool
+        ensures result == (start <= end and end <= extent)
+        terminates
+    function advance(start: UnsignedWord, count: UnsignedWord, extent: UnsignedWord) -> UnsignedWord
+        requires start <= extent and count <= extent - start
+        ensures result == start + count and result >= start and result <= extent
+        terminates
+}

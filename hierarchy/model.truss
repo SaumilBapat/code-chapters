@@ -1,0 +1,102 @@
+// Bounded canonical ownership plus exact candidate-dependency rollups.
+const NONE: UInt64 = 18446744073709551615
+const BUCKETS: UInt64 = 262144
+const NODE_LIMIT: UInt64 = 100000
+const EDGE_LIMIT: UInt64 = 200000
+const AGG_LIMIT: UInt64 = 400000
+record Node { id: UInt64, size: UInt64, label: UInt64, labelSize: UInt64, parent: UInt64, level: UInt64, first: UInt64, last: UInt64 }
+record Fact { files: UInt64, symbols: UInt64, next: UInt64, raw: UInt64, rawSize: UInt64, source: UInt64, relations: UInt64, references: UInt64 }
+record Edge { raw: UInt64, size: UInt64, source: UInt64, target: UInt64, kind: UInt64, next: UInt64 }
+record Entry { text: UInt64, size: UInt64, target: UInt64, ambiguous: Bool }
+record Aggregate { scope: UInt64, source: UInt64, target: UInt64, kind: UInt64, first: UInt64, count: UInt64, next: UInt64, bucketNext: UInt64 }
+record Link { edge: UInt64, next: UInt64 }
+record Spec { parent: UInt64, level: UInt64, raw: UInt64, rawSize: UInt64, source: UInt64 }
+function hash(input: &Slice<UInt8>) -> UInt64 effects { read(input) } {
+    let mutable value: UInt64=14695981039346656037
+    let mutable at: UInt64=0
+    while at<input.len {
+        value=wrapping_multiply(bitwise_xor(value,UInt64(input[at])),1099511628211)
+        at=at+1
+    }
+    value
+}
+function find(entries: &Slice<Entry>, strings: &Slice<UInt8>, id: &Slice<UInt8>) -> UInt64 effects { read(entries), read(strings), read(id) } {
+    let mutable slot=hash(id) modulo BUCKETS
+    let mutable count: UInt64=0
+    while count<BUCKETS {
+        if slot>=entries.len {return NONE}
+        let entry=entries[slot]
+        if entry.target==NONE {return NONE}
+        if entry.text<=strings.len and entry.size<=strings.len-entry.text and equal(&strings[entry.text..entry.text+entry.size],id) {
+            return if entry.ambiguous {NONE} else {entry.target}
+        }
+        slot=(slot+1) modulo BUCKETS
+        count=count+1
+    }
+    NONE
+}
+function push_text(strings: &mutable Slice<UInt8>, facts: &mutable Slice<Fact>, input: &Slice<UInt8>) -> UInt64 effects { read(strings), write(strings), read(facts), write(facts), read(input) } {
+    if facts.len==0 {return NONE}
+    let at=facts[0].raw
+    if at>strings.len or input.len>strings.len-at {return NONE}
+    let end=append(strings,at,input)
+    if input.len>0 and end==0 {return NONE}
+    let mutable root=facts[0]
+    root.raw=end
+    facts[0]=root
+    at
+}
+function index_text(entries: &mutable Slice<Entry>, strings: &mutable Slice<UInt8>, facts: &mutable Slice<Fact>, id: &Slice<UInt8>, target: UInt64) -> Bool effects { read(entries), write(entries), read(strings), write(strings), read(facts), write(facts), read(id) } {
+    let mutable slot=hash(id) modulo BUCKETS
+    let mutable count: UInt64=0
+    while count<BUCKETS {
+        if slot>=entries.len {return false}
+        let entry=entries[slot]
+        if entry.target==NONE {
+            let text=push_text(strings,facts,id)
+            if text==NONE {return false}
+            entries[slot]=Entry{text:text,size:id.len,target:target,ambiguous:false}
+            return true
+        }
+        if entry.text<=strings.len and entry.size<=strings.len-entry.text and equal(&strings[entry.text..entry.text+entry.size],id) {
+            if entry.target!=target {let mutable changed=entry; changed.ambiguous=true; entries[slot]=changed}
+            return true
+        }
+        slot=(slot+1) modulo BUCKETS
+        count=count+1
+    }
+    false
+}
+function ensure_node(nodes: &mutable Slice<Node>, facts: &mutable Slice<Fact>, entries: &mutable Slice<Entry>, strings: &mutable Slice<UInt8>, id: &Slice<UInt8>, label: &Slice<UInt8>, spec: Spec) -> UInt64 effects { read(nodes), write(nodes), read(facts), write(facts), read(entries), write(entries), read(strings), write(strings), read(id), read(label) } {
+    if id.len==0 or id.len>1024 {return NONE}
+    let existing=find(&entries,&strings,id)
+    if existing!=NONE {return existing}
+    if facts.len==0 {return NONE}
+    let index=facts[0].rawSize
+    if index>=nodes.len or index>=facts.len {return NONE}
+    let text=push_text(strings,facts,id)
+    let display=push_text(strings,facts,label)
+    if text==NONE or display==NONE {return NONE}
+    nodes[index]=Node{id:text,size:id.len,label:display,labelSize:label.len,parent:spec.parent,level:spec.level,first:NONE,last:NONE}
+    facts[index]=Fact{files:0,symbols:0,next:NONE,raw:spec.raw,rawSize:spec.rawSize,source:spec.source,relations:NONE,references:NONE}
+    let mutable root=facts[0]; root.rawSize=index+1; facts[0]=root
+    if spec.parent<nodes.len {
+        let previous=nodes[spec.parent].last
+        if previous==NONE {let mutable changed=nodes[spec.parent];changed.first=index;nodes[spec.parent]=changed} else {if previous<facts.len {let mutable changed=facts[previous];changed.next=index;facts[previous]=changed}}
+        let mutable changed=nodes[spec.parent];changed.last=index;nodes[spec.parent]=changed
+    }
+    if index_text(entries,strings,facts,id,index)==false {return NONE}
+    index
+}
+function add_count(nodes: &Slice<Node>, facts: &mutable Slice<Fact>, node: UInt64, files: UInt64, symbols: UInt64) -> () effects { read(nodes), read(facts), write(facts) } {
+    let mutable current=node
+    let mutable depth: UInt64=0
+    while current<nodes.len and current<facts.len and depth<7 {
+        let mutable changed=facts[current]
+        changed.files=changed.files+files
+        changed.symbols=changed.symbols+symbols
+        facts[current]=changed
+        current=nodes[current].parent
+        depth=depth+1
+    }
+}

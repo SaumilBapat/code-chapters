@@ -1,0 +1,125 @@
+function hex_digit(value: UInt8) -> UInt8 terminates {
+    let nibble = value modulo 16
+    if nibble < 10 { '0' + nibble } else { 'a' + nibble - 10 }
+}
+
+function encode_hex(output: &mutable Slice<UInt8>, input: &Slice<UInt8>) -> ()
+    effects { write(output), read(input) }
+    requires input.len <= 9223372036854775807 and output.len == 2 * input.len
+    terminates {
+    let mutable index: UnsignedWord = 0
+    while index < input.len
+        invariant index <= input.len
+        decreases input.len - index {
+        let value = input[index]
+        output[2 * index] = hex_digit(value / 16)
+        output[2 * index + 1] = hex_digit(value modulo 16)
+        index = index + 1
+    }
+}
+
+function json_string(input: &Slice<UInt8>) -> Bool
+    imports M = Memory, F = Files effects { host_io, read(input) } {
+    if input.len > 1537228672809129300 { return false }
+    let mutable output = M.reserve(6 * input.len + 2)
+    defer M.release(output)
+    if output.len != 6 * input.len + 2 { return false }
+    output[0] = '"'
+    let mutable used: UnsignedWord = 1
+    let mutable at: UnsignedWord = 0
+    while at < input.len {
+        let byte = input[at]
+        if byte < 32 or byte == 127 {
+            output[used] = '\\'
+            output[used + 1] = 'u'
+            output[used + 2] = '0'
+            output[used + 3] = '0'
+            output[used + 4] = hex_digit(byte / 16)
+            output[used + 5] = hex_digit(byte modulo 16)
+            used = used + 6
+        } else if byte == '"' or byte == '\\' {
+            output[used] = '\\'
+            output[used + 1] = byte
+            used = used + 2
+        } else { output[used] = byte; used = used + 1 }
+        at = at + 1
+    }
+    output[used] = '"'
+    F.write_all_output(&output[0..used + 1])
+}
+
+function output_number(value: UnsignedWord) -> Bool imports F = Files effects { host_io } {
+    let mutable digits: [UInt8; 20] = [0; 20]
+    let mutable remaining = value
+    let mutable begin: UnsignedWord = 20
+    while true {
+        begin = begin - 1
+        digits[begin] = UInt8(remaining modulo 10) + '0'
+        remaining = remaining / 10
+        if remaining == 0 { return F.write_all_output(&digits[begin..20]) }
+    }
+    false
+}
+
+function json_id(prefix: &Slice<UInt8>, path: &Slice<UInt8>, offset: UnsignedWord, with_offset: Bool) -> Bool
+    imports M = Memory, B = Bytes effects { host_io, read(prefix), read(path) } {
+    let mutable text = M.reserve(prefix.len + path.len + 21)
+    defer M.release(text)
+    if text.len != prefix.len + path.len + 21 { return false }
+    if B.copy(&mutable text, 0, prefix, 0, prefix.len).ok == false { return false }
+    if B.copy(&mutable text, prefix.len, path, 0, path.len).ok == false { return false }
+    let mutable used = prefix.len + path.len
+    if with_offset {
+        text[used] = ':'
+        used = used + 1
+        let mutable digits: [UInt8; 20] = [0; 20]
+        let mutable remaining = offset
+        let mutable begin: UnsignedWord = 20
+        let mutable complete = false
+        while complete == false {
+            begin = begin - 1
+            digits[begin] = UInt8(remaining modulo 10) + '0'
+            remaining = remaining / 10
+            complete = remaining == 0
+        }
+        if B.copy(&mutable text, used, &digits[begin..20], 0, 20 - begin).ok == false { return false }
+        used = used + 20 - begin
+    }
+    json_string(&text[0..used])
+}
+
+function safe_relative(input: &Slice<UInt8>) -> Bool effects { read(input) } {
+    if input.len == 0 or input[0] == '/' or text_bytes(input) == false { return false }
+    let mutable at: UnsignedWord = 0
+    let mutable part: UnsignedWord = 0
+    let mutable dots = true
+    while at < input.len {
+        let byte = input[at]
+        if byte == 0 { return false }
+        if byte == '/' {
+            if part == 0 or (dots and part <= 2) { return false }
+            part = 0; dots = true
+        } else { part = part + 1; dots = dots and byte == '.' }
+        at = at + 1
+    }
+    part > 0 and (dots == false or part > 2)
+}
+
+function skip_directory(name: &Slice<UInt8>) -> Bool imports B = Bytes effects { read(name) } {
+    if dot_entry(name) { return true }
+    (name.len == 4 and B.starts_with(name, 0, &".git"))
+        or (name.len == 12 and B.starts_with(name, 0, &"node_modules"))
+        or (name.len == 5 and B.starts_with(name, 0, &"build"))
+        or (name.len == 6 and B.starts_with(name, 0, &"target"))
+        or (name.len == 4 and B.starts_with(name, 0, &"dist"))
+        or (name.len == 5 and B.starts_with(name, 0, &".next"))
+        or (name.len == 5 and B.starts_with(name, 0, &".venv"))
+        or (name.len == 8 and B.starts_with(name, 0, &"coverage"))
+}
+
+function valid_span(start: UnsignedWord, end: UnsignedWord, extent: UnsignedWord) -> Bool
+    imports R = Bounds
+    ensures result == (start <= end and end <= extent)
+    terminates {
+    R.contains(start, end, extent)
+}

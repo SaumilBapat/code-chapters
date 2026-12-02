@@ -1,0 +1,8 @@
+function main() -> UInt8 imports R = Bounds {
+    let one = R.advance(3, 5, 8)
+    let empty = R.advance(18446744073709551615, 0, 18446744073709551615)
+    proof { assert one == 8 and empty == 18446744073709551615 }
+    if R.contains(0, 0, 0) == false or R.contains(0, 8, 8) == false { return 1 }
+    if R.contains(8, 3, 8) or R.contains(0, 9, 8) { return 2 }
+    0
+}

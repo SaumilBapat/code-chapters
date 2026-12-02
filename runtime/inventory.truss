@@ -1,0 +1,65 @@
+function tree_mode(input: &Slice<UInt8>, start: UnsignedWord, end: UnsignedWord) -> UInt8
+    imports B = Bytes effects { read(input) } {
+    if valid_span(start, end, input.len) == false { return 0 }
+    let mutable prefix: UnsignedWord = 0
+    let mutable mode: UInt8 = 0
+    if B.starts_with(input, start, &"100644 blob ") or B.starts_with(input, start, &"100755 blob ") { prefix = 12; mode = 1 }
+    else if B.starts_with(input, start, &"120000 blob ") { prefix = 12; mode = 2 }
+    else if B.starts_with(input, start, &"160000 commit ") { prefix = 14; mode = 3 }
+    else { return 0 }
+    if end - start != prefix + 40 and end - start != prefix + 64 { return 0 }
+    let mutable at = start + prefix
+    while at < end {
+        let byte = input[at]
+        if ((byte >= '0' and byte <= '9') or (byte >= 'a' and byte <= 'f')) == false { return 0 }
+        at = at + 1
+    }
+    mode
+}
+
+function excluded_entry(path: &Slice<UInt8>, reason: &Slice<UInt8>) -> Bool
+    imports F = Files effects { host_io, read(path), read(reason) } {
+    F.write_all_output(&"{\"kind\":\"file\",\"id\":") and json_id(&"file:", path, 0, false)
+        and F.write_all_output(&",\"path\":") and json_string(path)
+        and F.write_all_output(&",\"sha256\":null,\"size\":0,\"language\":\"Other\",\"analysis\":\"excluded\",\"reason\":")
+        and json_string(reason) and F.write_all_output(&",\"lines\":0}\n")
+}
+
+function collect_git_manifest(root: &Slice<UInt8>, inventory: &Slice<UInt8>) -> Result<ScanState, ManifestError>
+    imports V = Vec, M = Memory, P = Paths, B = Bytes effects { host_io, read(root), read(inventory) } {
+    let measured = P.measure(root)
+    if measured.valid == false or measured.count == 0 { return Error(InvalidInput) }
+    let root_prefix = if root[measured.count - 1] == '/' { measured.count } else { measured.count + 1 }
+    let rows = match V.with_capacity<EntryRow>(16) { Success(value) => value, Error(_) => { return Error(MemoryExhausted) } }
+    let paths = M.reserve(4096)
+    let acquired = paths.len == 4096
+    let mutable state = ScanState { rows: rows, paths: paths, excluded: 0 }
+    if acquired == false { return failed_scan(state, MemoryExhausted) }
+    let mutable at: UnsignedWord = 0
+    while at < inventory.len {
+        let mutable tab = at
+        while tab < inventory.len and inventory[tab] != 9 and inventory[tab] != 0 { tab = tab + 1 }
+        if tab >= inventory.len or inventory[tab] != 9 or tab - at < 12 { return failed_scan(state, InconsistentTree) }
+        let begin = tab + 1
+        let mutable end = begin
+        while end < inventory.len and inventory[end] != 0 { end = end + 1 }
+        if end >= inventory.len or safe_relative(&inventory[begin..end]) == false { return failed_scan(state, InconsistentTree) }
+        let mode = tree_mode(inventory, at, tab)
+        if mode == 0 { return failed_scan(state, InconsistentTree) }
+        if mode == 1 {
+            let extent = root.len + end - begin + 1
+            let mutable child = M.reserve(extent)
+            defer M.release(child)
+            if child.len != extent { return failed_scan(state, MemoryExhausted) }
+            if P.join(&mutable child, root, inventory, begin, end - begin) == false { return failed_scan(state, InconsistentTree) }
+            let child_size = P.measure(&child)
+            if child_size.valid == false { return failed_scan(state, InconsistentTree) }
+            state = try append_file(state, &child[0..child_size.count + 1], root_prefix)
+        } else {
+            if excluded_entry(&inventory[begin..end], &"tracked-symlink-or-gitlink") == false { return failed_scan(state, IoFailure) }
+            state.excluded = state.excluded + 1
+        }
+        at = end + 1
+    }
+    Success(state)
+}

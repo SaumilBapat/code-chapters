@@ -1,0 +1,12 @@
+Truss
+https://github.com/finiteloop/truss
+Pinned source: c27fce4136056b6c9467ccf2158944f01163fb81
+Copyright Bret Taylor
+License: Apache License, Version 2.0 (see third-party/truss-LICENSE.md)
+
+The native filesystem collection and hashing machinery in scan.truss and the
+hex-encoding helpers in json.truss adapt the directory-manifest example from
+Truss. This runtime also links Truss standard-library provider implementations
+identified by its checked package locks. New Code Crawl-specific inventory,
+lexical analysis, graph/evidence output, classification, and tests are maintained
+in this project; the adaptation and changes are described in runtime/README.md.

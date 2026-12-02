@@ -1,0 +1,8 @@
+implementation InlineBounds of Bounds {
+    function contains(start: UnsignedWord, end: UnsignedWord, extent: UnsignedWord) -> Bool {
+        start <= end and end <= extent
+    }
+    function advance(start: UnsignedWord, count: UnsignedWord, extent: UnsignedWord) -> UnsignedWord {
+        start + count
+    }
+}

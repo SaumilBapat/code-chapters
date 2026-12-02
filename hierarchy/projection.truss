@@ -1,0 +1,125 @@
+// Native projector: JSON parsing, canonical assignment, candidate edge resolution,
+// aggregation and output payloads all execute in this compiled Truss program.
+function check_input(input: &Slice<UInt8>) -> UInt64 imports J=Json effects {read(input)} {
+    let mutable at: UInt64=0
+    let mutable headers: UInt64=0
+    let mutable summaries: UInt64=0
+    let mutable actualFiles: UInt64=0
+    let mutable actualSymbols: UInt64=0
+    let mutable actualEdges: UInt64=0
+    let mutable edges: UInt64=0
+    while at<input.len {
+        let start=at
+        while at<input.len and input[at]!='\n' {at=at+1}
+        let mutable stack: [UInt8;64]=[0;64]
+        if J.validate(&input[start..at],&mutable stack).valid==false {return NONE}
+        let mutable kind: [UInt8;64]=[0;64]
+        let count=field(&input[start..at],&"\"kind\"",&mutable kind)
+        let mutable known=false
+        if equal(&kind[0..count],&"header") {
+            if start!=0 {return NONE}
+            headers=headers+1;known=true
+            let schemaSize=field(&input[start..at],&"\"schema\"",&mutable kind)
+            if equal(&kind[0..schemaSize],&"code-crawl-truss-ndjson-v1")==false {return NONE}
+        } else {
+            if headers!=1 {return NONE}
+            if equal(&kind[0..count],&"file") {actualFiles=actualFiles+1;known=true}
+            if equal(&kind[0..count],&"symbol") {actualSymbols=actualSymbols+1;known=true}
+            if equal(&kind[0..count],&"edge") {actualEdges=actualEdges+1;known=true}
+            if equal(&kind[0..count],&"package") {known=true}
+            if equal(&kind[0..count],&"summary") {
+                known=true;summaries=summaries+1
+                edges=field_number(&input[start..at],&"\"edges\"")
+                if edges!=actualEdges or field_number(&input[start..at],&"\"files\"")!=actualFiles or field_number(&input[start..at],&"\"symbols\"")!=actualSymbols {return NONE}
+                let complete=member(&input[start..at],&"\"complete\"")
+                if complete.found==false {return NONE}
+                if equal(&input[start+complete.start..start+complete.end],&"true")==false {return NONE}
+                if at+1<input.len {return NONE}
+            }
+        }
+        if known==false {return NONE}
+        if at<input.len {at=at+1}
+    }
+    if headers==1 and summaries==1 {edges} else {NONE}
+}
+// Identity is an opaque canonical ID, never a path. Its lowercase hex key is
+// produced by the same node serializer as every other scope.
+function valid_repository_identity(root: &Slice<UInt8>, label: &Slice<UInt8>) -> Bool imports B=Bytes,U=Utf8 effects {read(root),read(label)} {
+    if root.len<=5 or root.len>1024 or label.len==0 or label.len>1024 {return false}
+    if B.starts_with(root,0,&"repo:")==false {return false}
+    let mutable at: UInt64=5
+    while at<root.len {
+        let byte=root[at]
+        if (byte>='a' and byte<='z') or (byte>='A' and byte<='Z') or (byte>='0' and byte<='9') or byte=='.' or byte=='_' or byte=='-' or byte=='/' or byte==':' {} else {return false}
+        at=at+1
+    }
+    at=0
+    let mutable visible=false
+    while at<label.len {
+        let step=U.next_scalar(label,at)
+        if step.valid==false or step.next<=at or step.next>label.len {return false}
+        if step.scalar<32 or (step.scalar>=127 and step.scalar<=159) {return false}
+        if step.scalar!=32 {visible=true}
+        at=step.next
+    }
+    visible
+}
+function project(input: &Slice<UInt8>) -> UInt8 effects {host_io,read(input)} {
+    project_with_identity(input,&"repo:truss",&"Truss")
+}
+function project_with_identity(input: &Slice<UInt8>, repositoryId: &Slice<UInt8>, displayName: &Slice<UInt8>) -> UInt8 imports M=Memory,V=Vec,H=Sha256,X=Hex,F=Files effects {host_io,read(input),read(repositoryId),read(displayName)} {
+    if valid_repository_identity(repositoryId,displayName)==false {F.write_all_error(&"hierarchy: invalid repository root ID or display name\n");return 2}
+    let totalEdges=check_input(input)
+    if totalEdges==NONE {F.write_all_error(&"hierarchy: invalid or incomplete NDJSON snapshot\n");return 10}
+    let mutable strings=M.reserve(33554432)
+    defer M.release(strings)
+    if strings.len!=33554432 {return 3}
+    let mutable nodes=match V.with_capacity<Node>(NODE_LIMIT) {Success(v)=>v,Error(_)=>{return 3}}
+    defer release_storage(nodes)
+    let mutable facts=match V.with_capacity<Fact>(NODE_LIMIT) {Success(v)=>v,Error(_)=>{return 3}}
+    defer release_storage(facts)
+    let mutable entries=match V.with_capacity<Entry>(BUCKETS*2) {Success(v)=>v,Error(_)=>{return 3}}
+    defer release_storage(entries)
+    let mutable edges=match V.with_capacity<Edge>(EDGE_LIMIT) {Success(v)=>v,Error(_)=>{return 3}}
+    defer release_storage(edges)
+    let mutable aggregates=match V.with_capacity<Aggregate>(AGG_LIMIT) {Success(v)=>v,Error(_)=>{return 3}}
+    defer release_storage(aggregates)
+    let mutable links=match V.with_capacity<Link>(AGG_LIMIT) {Success(v)=>v,Error(_)=>{return 3}}
+    defer release_storage(links)
+    while nodes.len<nodes.capacity {
+        if initialize_next(nodes,Node{id:0,size:0,label:0,labelSize:0,parent:NONE,level:NONE,first:NONE,last:NONE})==false {return 3}
+        if initialize_next(facts,Fact{files:0,symbols:0,next:NONE,raw:0,rawSize:0,source:NONE,relations:NONE,references:NONE})==false {return 3}
+    }
+    while entries.len<entries.capacity {if initialize_next(entries,Entry{text:0,size:0,target:NONE,ambiguous:false})==false {return 3}}
+    while edges.len<edges.capacity {if initialize_next(edges,Edge{raw:0,size:0,source:NONE,target:NONE,kind:0,next:NONE})==false {return 3}}
+    while aggregates.len<aggregates.capacity {if initialize_next(aggregates,Aggregate{scope:NONE,source:NONE,target:NONE,kind:0,first:NONE,count:0,next:NONE,bucketNext:NONE})==false {return 3}}
+    while links.len<links.capacity {if initialize_next(links,Link{edge:NONE,next:NONE})==false {return 3}}
+    facts[0]=Fact{files:0,symbols:0,next:0,raw:0,rawSize:1,source:0,relations:NONE,references:0}
+    let rootId=push_text(&mutable strings,&mutable facts,repositoryId)
+    let rootLabel=push_text(&mutable strings,&mutable facts,displayName)
+    if rootId==NONE or rootLabel==NONE {return 3}
+    nodes[0]=Node{id:rootId,size:repositoryId.len,label:rootLabel,labelSize:displayName.len,parent:NONE,level:0,first:NONE,last:NONE}
+    if index_text(&mutable entries,&mutable strings,&mutable facts,repositoryId,0)==false {return 3}
+    F.write_all_error(&"hierarchy: assigning canonical files and symbols\n")
+    if ingest(&mutable nodes,&mutable facts,&mutable entries,&mutable strings,input)==false {F.write_all_error(&"hierarchy: source assignment or capacity failed\n");return 11}
+    F.write_all_error(&"hierarchy: aggregating declared relationships\n")
+    if build_relations(&nodes,&mutable facts,&mutable entries,&strings,&mutable edges,&mutable aggregates,&mutable links,input)==false {F.write_all_error(&"hierarchy: relationship projection or capacity failed\n");return 12}
+    let mutable digest: [UInt8;32]=[0;32]
+    let mutable encoded: [UInt8;64]=[0;64]
+    if H.digest(input,&mutable digest)==false {return 13}
+    match X.encode(&digest,&mutable encoded) {HexWritten(n)=>{if n!=64 {return 13}},HexNoSpace=>{return 13},HexOddLength=>{return 13},HexInvalidDigit(_)=>{return 13}}
+    let hashStart=push_text(&mutable strings,&mutable facts,&encoded)
+    if hashStart==NONE {return 3}
+    F.write_all_error(&"hierarchy: emitting manifest and lazy scopes\n")
+    if emit_manifest(&nodes,&facts,&strings,input,OutputSpec{node:0,hashStart:hashStart,totalEdges:totalEdges})==false {return 14}
+    let mutable node: UInt64=0
+    while node<facts[0].rawSize and node<nodes.len {
+        if emit_scope(&nodes,&facts,&strings,&edges,&aggregates,&links,input,OutputSpec{node:node,hashStart:hashStart,totalEdges:totalEdges})==false {F.write_all_error(&"hierarchy: scope output exceeded limit or write failed; discard stream\n");return 15}
+        node=node+1
+    }
+    let mutable final: [UInt8;256]=[0;256]
+    let first=append(&mutable final,0,&"{\"kind\":\"complete\",\"scopes\":")
+    let count=numeric(&mutable final,first,node)
+    let end=append(&mutable final,count,&"}\n")
+    if end>0 and F.write_all_output(&final[0..end]) {0} else {16}
+}

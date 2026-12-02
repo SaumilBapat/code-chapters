@@ -1,0 +1,148 @@
+record EdgePlace { at: UnsignedWord, line: UnsignedWord, target_offset: UnsignedWord, symbolic: Bool, resolved: Bool }
+function write_edge(path: &Slice<UInt8>, relation: &Slice<UInt8>, target: &Slice<UInt8>, target_prefix: &Slice<UInt8>, place: EdgePlace) -> Bool
+    imports F = Files effects { host_io, read(path), read(relation), read(target), read(target_prefix) } {
+    if F.write_all_output(&"{\"kind\":\"edge\",\"id\":") == false or json_id(relation, path, place.at, true) == false { return false }
+    if F.write_all_output(&",\"from\":") == false or json_id(&"file:", path, 0, false) == false { return false }
+    if F.write_all_output(&",\"to\":") == false or json_id(target_prefix, target, place.target_offset, place.symbolic) == false { return false }
+    if F.write_all_output(&",\"relation\":") == false or json_string(relation) == false { return false }
+    if F.write_all_output(&",\"file\":") == false or json_string(path) == false { return false }
+    if F.write_all_output(&",\"line\":") == false or output_number(place.line) == false { return false }
+    if place.resolved { F.write_all_output(&",\"method\":\"lexical-token\",\"resolved\":true}\n") } else { F.write_all_output(&",\"method\":\"declared-reference\",\"resolved\":false}\n") }
+}
+
+function write_symbol(input: &Slice<UInt8>, path: &Slice<UInt8>, name: Token, declaration: Token, kind: &Slice<UInt8>) -> Bool
+    imports F = Files effects { host_io, read(input), read(path), read(kind) } {
+    if name.kind != 1 or valid_span(name.start, name.end, input.len) == false or declaration.start > input.len { return true }
+    let evidence_end = line_end(input, declaration.start)
+    let bounded_end = if evidence_end - declaration.start > 240 { declaration.start + 240 } else { evidence_end }
+    F.write_all_output(&"{\"kind\":\"symbol\",\"id\":") and json_id(&"symbol:", path, name.start, true)
+        and F.write_all_output(&",\"file\":") and json_string(path)
+        and F.write_all_output(&",\"name\":") and json_string(&input[name.start..name.end])
+        and F.write_all_output(&",\"symbolKind\":") and json_string(kind)
+        and F.write_all_output(&",\"line\":") and output_number(name.line)
+        and F.write_all_output(&",\"column\":") and output_number(name.column)
+        and F.write_all_output(&",\"start\":") and output_number(name.start)
+        and F.write_all_output(&",\"end\":") and output_number(name.end)
+        and F.write_all_output(&",\"evidence\":") and json_string(&input[declaration.start..bounded_end])
+        and F.write_all_output(&",\"method\":\"lexical-token\"}\n")
+        and write_edge(path, &"contains", path, &"symbol:", EdgePlace { at: name.start, line: name.line, target_offset: name.start, symbolic: true, resolved: true })
+}
+
+function write_package(input: &Slice<UInt8>, path: &Slice<UInt8>, name: Token) -> Bool
+    imports F = Files effects { host_io, read(input), read(path) } {
+    F.write_all_output(&"{\"kind\":\"package\",\"id\":") and json_id(&"package:", &input[name.start..name.end], 0, false)
+        and F.write_all_output(&",\"name\":") and json_string(&input[name.start..name.end])
+        and F.write_all_output(&",\"file\":") and json_string(path)
+        and F.write_all_output(&",\"line\":") and output_number(name.line)
+        and F.write_all_output(&",\"start\":") and output_number(name.start)
+        and F.write_all_output(&",\"end\":") and output_number(name.end)
+        and F.write_all_output(&",\"identityScope\":\"nominal-family\"}\n")
+        and write_edge(path, &"declares-package", &input[name.start..name.end], &"package:", EdgePlace { at: name.start, line: name.line, target_offset: 0, symbolic: false, resolved: true })
+}
+
+function declaration_kind(input: &Slice<UInt8>, token: Token, code: UInt8) -> UInt8 effects { read(input) } {
+    if (code == 1 or code == 3 or code == 4 or code == 10) and token_is(input, token, &"function") { return 1 }
+    if code == 2 and token_is(input, token, &"fn") { return 1 }
+    if (code == 5 or code == 15) and token_is(input, token, &"def") { return 1 }
+    if code == 6 and token_is(input, token, &"func") { return 1 }
+    if code == 1 and token_is(input, token, &"contract") { return 2 }
+    if code == 1 and token_is(input, token, &"implementation") { return 3 }
+    if (code == 1 or code == 9) and token_is(input, token, &"record") { return 4 }
+    if (code == 2 or code == 6 or code == 7 or code == 8) and token_is(input, token, &"struct") { return 4 }
+    if token_is(input, token, &"enum") { return 5 }
+    if token_is(input, token, &"class") { return 6 }
+    if token_is(input, token, &"interface") or token_is(input, token, &"trait") { return 7 }
+    if token_is(input, token, &"const") { return 8 }
+    if code == 15 and (token_is(input, token, &"theorem") or token_is(input, token, &"lemma")) { return 9 }
+    if token_is(input, token, &"type") { return 10 }
+    if code == 2 and token_is(input, token, &"mod") { return 11 }
+    0
+}
+
+function emit_declaration(input: &Slice<UInt8>, path: &Slice<UInt8>, name: Token, token: Token, kind: UInt8) -> Bool
+    effects { host_io, read(input), read(path) } {
+    if kind == 1 { return write_symbol(input, path, name, token, &"function") }
+    if kind == 2 { return write_symbol(input, path, name, token, &"contract") }
+    if kind == 3 { return write_symbol(input, path, name, token, &"provider") }
+    if kind == 4 { return write_symbol(input, path, name, token, &"record") }
+    if kind == 5 { return write_symbol(input, path, name, token, &"enum") }
+    if kind == 6 { return write_symbol(input, path, name, token, &"class") }
+    if kind == 7 { return write_symbol(input, path, name, token, &"interface") }
+    if kind == 8 { return write_symbol(input, path, name, token, &"constant") }
+    if kind == 9 { return write_symbol(input, path, name, token, &"theorem") }
+    if kind == 10 { return write_symbol(input, path, name, token, &"type") }
+    if kind == 11 { return write_symbol(input, path, name, token, &"module") }
+    true
+}
+
+function analyze_declaration(input: &Slice<UInt8>, path: &Slice<UInt8>, token: Token, name: Token, kind: UInt8, code: UInt8) -> Result<ParseCount, ManifestError>
+    effects { host_io, read(input), read(path) } {
+    if emit_declaration(input, path, name, token, kind) == false { return Error(IoFailure) }
+    if kind == 3 {
+        let of_word = following(input, name, code)
+        let contract_token = following(input, of_word, code)
+        if token_is(input, of_word, &"of") and contract_token.kind == 1 {
+            if write_edge(path, &"implements", &input[contract_token.start..contract_token.end], &"contract-name:", EdgePlace { at: token.start, line: token.line, target_offset: 0, symbolic: false, resolved: false }) == false { return Error(IoFailure) }
+            return Success(ParseCount { symbols: 1, edges: 2 })
+        }
+    }
+    Success(ParseCount { symbols: 1, edges: 1 })
+}
+
+function analyze_token(input: &Slice<UInt8>, path: &Slice<UInt8>, code: UInt8, token: Token) -> Result<ParseCount, ManifestError>
+    effects { host_io, read(input), read(path) } {
+    let none = ParseCount { symbols: 0, edges: 0 }
+    if token.kind != 1 { return Success(none) }
+    let name = following(input, token, code)
+    let kind = declaration_kind(input, token, code)
+    if kind > 0 and name.kind == 1 { return analyze_declaration(input, path, token, name, kind, code) }
+    if code == 1 and token_is(input, token, &"package") and name.kind == 2 {
+        if write_package(input, path, name) == false { return Error(IoFailure) }
+        return Success(ParseCount { symbols: 0, edges: 1 })
+    }
+    if code == 1 and token_is(input, token, &"requires") and name.kind == 1 {
+        let from_word = following(input, name, code)
+        let target = following(input, from_word, code)
+        if token_is(input, from_word, &"from") and target.kind == 2 {
+            if write_edge(path, &"requires", &input[target.start..target.end], &"package:", EdgePlace { at: token.start, line: token.line, target_offset: 0, symbolic: false, resolved: false }) == false { return Error(IoFailure) }
+            return Success(ParseCount { symbols: 0, edges: 1 })
+        }
+        return Success(none)
+    }
+    if code == 1 and token_is(input, token, &"bind") and name.kind == 1 {
+        let to_word = following(input, name, code)
+        let provider_word = following(input, to_word, code)
+        let target = following(input, provider_word, code)
+        if token_is(input, to_word, &"to") and token_is(input, provider_word, &"provider") and target.kind == 2 {
+            if write_edge(path, &"binds-provider", &input[target.start..target.end], &"package:", EdgePlace { at: token.start, line: token.line, target_offset: 0, symbolic: false, resolved: false }) == false { return Error(IoFailure) }
+            return Success(ParseCount { symbols: 0, edges: 1 })
+        }
+        return Success(none)
+    }
+    if (code == 3 or code == 4) and (token_is(input, token, &"from") or token_is(input, token, &"import")) and name.kind == 2 {
+        if write_edge(path, &"imports", &input[name.start..name.end], &"module-specifier:", EdgePlace { at: token.start, line: token.line, target_offset: 0, symbolic: false, resolved: false }) == false { return Error(IoFailure) }
+        return Success(ParseCount { symbols: 0, edges: 1 })
+    }
+    let line_import = (code == 5 and (token_is(input, token, &"from") or token_is(input, token, &"import")))
+        or (code == 2 and token_is(input, token, &"use"))
+    if line_import and name.kind == 1 {
+        let finish = if name.start <= input.len { line_end(input, name.start) } else { input.len }
+        if write_edge(path, &"imports", &input[name.start..finish], &"module-specifier:", EdgePlace { at: token.start, line: token.line, target_offset: 0, symbolic: false, resolved: false }) == false { return Error(IoFailure) }
+        return Success(ParseCount { symbols: 0, edges: 1 })
+    }
+    Success(none)
+}
+
+function analyze_source(input: &Slice<UInt8>, path: &Slice<UInt8>, code: UInt8) -> Result<ParseCount, ManifestError>
+    effects { host_io, read(input), read(path) } {
+    let mutable symbols: UnsignedWord = 0
+    let mutable edges: UnsignedWord = 0
+    let mutable token = next_token(input, 0, 1, 1, code)
+    while token.kind != 0 {
+        let result = try analyze_token(input, path, code, token)
+        symbols = symbols + result.symbols
+        edges = edges + result.edges
+        token = following(input, token, code)
+    }
+    Success(ParseCount { symbols: symbols, edges: edges })
+}

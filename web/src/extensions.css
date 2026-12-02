@@ -1,0 +1,76 @@
+.header-status { color: var(--cc-ink); font-size: .875rem; }
+.private-badge { gap: 0; }
+.secondary-button { text-decoration: none; }
+.section-heading { flex-wrap: wrap; gap: .75rem; }
+.file-row-label small { overflow-wrap: anywhere; }
+.architecture-intro { margin: 1.5rem 0 2rem; padding: 1.5rem; }
+.architecture-intro p { max-width: 88ch; color: var(--cc-ink); line-height: 1.75; }
+.analysis-label { color: var(--cc-muted); font-size: .875rem; font-weight: 400; }
+.architecture-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1rem; margin: 1rem 0 2rem; }
+.architecture-card { padding: 1.5rem; min-width: 0; }
+.architecture-card h3,.architecture-card h2 { margin: 0 0 .75rem; font-size: 1.1rem; }
+.architecture-card p { color: var(--cc-ink); font-size: 1rem; line-height: 1.7; margin: .5rem 0 1rem; }
+.citation-list { display: flex; flex-wrap: wrap; gap: .5rem; }
+.citation { display: inline-flex; align-items: center; gap: .4rem; border: 1px solid var(--cc-line); background: var(--cc-surface); color: var(--cc-ink); border-radius: .4rem; padding: .4rem .55rem; max-width: 100%; font-size: .8125rem; overflow-wrap: anywhere; text-align: left; }
+.more-files { padding: 1rem; }
+.relationship-map { display: grid; grid-template-columns: 1fr .9fr 1fr; gap: 2rem; min-width: 800px; padding: 1.75rem; align-items: start; margin: 0 auto; }
+.relationship-map h3 { color: var(--cc-muted); font-size: .875em; font-weight: 500; margin: 0 0 1rem; text-transform: uppercase; letter-spacing: .05em; }
+.reference-card { background: var(--cc-surface); border: 1px solid var(--cc-line); border-radius: .65rem; padding: 1rem; margin-bottom: .75rem; min-width: 0; }
+.reference-card>div:first-child { display: flex; justify-content: space-between; gap: .5rem; margin-bottom: .6rem; }
+.reference-card .quiet { font-size: .6875em; }
+.reference-card>strong { font-size: .875em; display: block; color: var(--cc-ink); overflow-wrap: anywhere; }
+.reference-card small { display: block; color: var(--cc-muted); font-size: .75em; line-height: 1.5; margin-top: .4rem; }
+.reference-card .text-button { text-align: left; margin-top: .6rem; font-size: .75em; }
+.reference-targets { display: grid; gap: .4rem; margin: .6rem 0; }
+.reference-targets button { display: flex; align-items: start; gap: .35rem; background: var(--cc-surface); color: var(--cc-ink); border: 1px solid var(--cc-line); border-radius: .3rem; text-align: left; padding: .4rem; font-size: .75em; overflow-wrap: anywhere; }
+.reference-targets svg { flex-shrink: 0; }
+.selected-file-card { display: flex; flex-direction: column; align-items: center; gap: .8rem; background: var(--cc-surface); border: 1px solid var(--cc-accent); border-radius: .8rem; padding: 2rem 1rem; margin-top: 2rem; text-align: center; box-shadow: 0 0 40px #433b8520; }
+.selected-file-card strong { font-size: 1em; overflow-wrap: anywhere; }
+.selected-file-card small { color: var(--cc-ink); font-size: .75em; overflow-wrap: anywhere; }
+.selected-file-card span { color: var(--cc-muted); font-size: .8125em; }
+.relation-kind { display: inline-block; padding: .15rem .4rem; border-radius: .3rem; color: var(--cc-ink); background: var(--cc-surface); font-size: .75em; }
+.declaration-list { margin-bottom: 2rem; }
+.declaration-row { display: flex; align-items: center; width: 100%; gap: 1rem; border: 0; border-bottom: 1px solid var(--cc-line); background: transparent; color: var(--cc-ink); text-align: left; padding: .85rem 1rem; }
+.declaration-row:hover { background: var(--cc-surface); }
+.declaration-row strong { flex: 1; overflow-wrap: anywhere; font-size: .875rem; }
+.declaration-row small { color: var(--cc-muted); }
+.module-summary { padding: 1rem 1.5rem; margin-bottom: 1.25rem; line-height: 1.7; color: var(--cc-ink); }
+.evidence-page { max-width: 1500px; margin: 0 auto; }
+.evidence-details { padding: 1.5rem; margin: 1rem 0 1.5rem; }
+.evidence-details h2 { margin: 0 0 1.25rem; font-size: 1.1rem; }
+.evidence-details dl { display: grid; grid-template-columns: 150px minmax(0,1fr); gap: .9rem 1.25rem; font-size: .875rem; line-height: 1.5; }
+.evidence-details dt { color: var(--cc-muted); }
+.evidence-details dd { margin: 0; color: var(--cc-ink); overflow-wrap: anywhere; }
+.evidence-details code { font-size: .8125rem; }
+.exclusion-list { margin-bottom: 1rem; }
+.exclusion-list>div { display: grid; grid-template-columns: minmax(0,1fr) 100px minmax(0,.8fr); gap: 1rem; border-bottom: 1px solid var(--cc-line); padding: .85rem 1rem; align-items: start; font-size: .875rem; }
+.exclusion-list .text-button { text-align: left; overflow-wrap: anywhere; }
+.exclusion-list small,.exclusion-list span { color: var(--cc-muted); font-size: .8125rem; }
+.source-digest { display: block; font-size: .75rem; overflow-wrap: anywhere; color: var(--cc-muted); line-height: 1.7; }
+.source-scroll { max-height: 70vh; }
+.highlighted-line { background: var(--cc-soft); box-shadow: inset 3px 0 var(--cc-accent); }
+.metrics strong { font-size: clamp(1.7rem,3vw,2.5rem); }
+.map-caption { line-height: 1.6; }
+.map-page>.secondary-button { margin: 1rem 0; }
+.explorer-file small { font-size: .75rem; }
+.directory-card-bottom { color: var(--cc-ink); }
+.tab-short { display: none; }
+@media(max-width:1100px) { .architecture-grid { grid-template-columns: 1fr; } .header-status { display: none; } }
+@media(max-width:700px) {
+  .tab-long { display: none; }
+  .tab-short { display: inline; }
+  .workspace-bar { padding-left: .5rem; padding-right: .5rem; }
+  .workspace-bar nav { overflow-x: auto; flex-wrap: nowrap; max-width: 100%; }
+  .workspace-bar nav button { flex-shrink: 0; font-size: .8125rem; padding: .9rem .55rem; gap: .35rem; }
+  .overview-title { align-items: start; gap: 1rem; flex-direction: column; }
+  .architecture-card,.architecture-intro,.evidence-details { padding: 1.1rem; }
+  .evidence-details dl { grid-template-columns: 1fr; gap: .3rem; }
+  .evidence-details dd { margin-bottom: .8rem; }
+  .exclusion-list>div { grid-template-columns: minmax(0,1fr) 80px; gap: .5rem; }
+  .exclusion-list small { grid-column: 1/-1; }
+  .declaration-row { gap: .5rem; padding: .85rem .6rem; }
+  .declaration-row small { font-size: .6875rem; }
+  .header-repo { gap: .6rem; }
+  .source-provenance { overflow-wrap: anywhere; }
+  .relationship-map { gap: 1rem; padding: 1rem; }
+}

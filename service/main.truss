@@ -1,0 +1,687 @@
+// Code Crawl native HTTP transport. Only immutable, explicitly approved source is served.
+const INPUT_BYTES: UnsignedWord = 16384
+const OUTPUT_BYTES: UnsignedWord = 67109888
+const BODY_START: UnsignedWord = 1024
+const ALLOWLIST_BYTES: UnsignedWord = 4194304
+const PEER_LIFETIME: UnsignedWord = 5000000000
+const DRAIN_LIFETIME: UnsignedWord = 250000000
+const LIVE_FILE_BYTES: UnsignedWord = 8388608
+record ConfigLengths { web: UnsignedWord, data: UnsignedWord, source: UnsignedWord, live: UnsignedWord }
+record LoadedFile { ok: Bool, length: UnsignedWord }
+record Peer {
+    slot: UInt8, generation: UnsignedWord, phase: UInt8, used: UnsignedWord,
+    header_end: UnsignedWord, body_end: UnsignedWord, sent: UnsignedWord, deadline: UnsignedWord, drain: Bool,
+}
+function empty_peer() -> Peer {
+    Peer { slot: 0, generation: 0, phase: 0, used: 0, header_end: 0, body_end: BODY_START, sent: 0, deadline: 0, drain: false }
+}
+function equal(a: &Slice<UInt8>, b: &Slice<UInt8>) -> Bool effects { read(a), read(b) } {
+    if a.len != b.len { return false }
+    let mutable i: UnsignedWord = 0
+    while i < a.len { if a[i] != b[i] { return false }; i = i + 1 }
+    true
+}
+function begins(a: &Slice<UInt8>, b: &Slice<UInt8>) -> Bool effects { read(a), read(b) } {
+    if a.len < b.len { return false }
+    equal(&a[0..b.len], b)
+}
+function ends(a: &Slice<UInt8>, b: &Slice<UInt8>) -> Bool effects { read(a), read(b) } {
+    if a.len < b.len { return false }
+    equal(&a[a.len - b.len..a.len], b)
+}
+function copy_at(output: &mutable Slice<UInt8>, at: UnsignedWord, input: &Slice<UInt8>) -> UnsignedWord
+    effects { write(output), read(input) } {
+    if at > output.len or input.len > output.len - at { return 0 }
+    let mutable i: UnsignedWord = 0
+    while i < input.len { output[at + i] = input[i]; i = i + 1 }
+    at + input.len
+}
+function decimal(output: &mutable Slice<UInt8>, at: UnsignedWord, value: UnsignedWord) -> UnsignedWord
+    effects { write(output) } {
+    let mutable digits: [UInt8; 20] = [0; 20]
+    let mutable count: UnsignedWord = 0
+    let mutable current = value
+    while count == 0 or current > 0 {
+        if count >= 20 { return 0 }
+        digits[count] = UInt8(current modulo 10) + '0'
+        count = count + 1
+        current = current / 10
+    }
+    if at > output.len or count > output.len - at { return 0 }
+    let mutable i: UnsignedWord = 0
+    while i < count { output[at + i] = digits[count - i - 1]; i = i + 1 }
+    at + count
+}
+function hexadecimal(c: UInt8) -> UnsignedWord {
+    if c >= '0' and c <= '9' { return UnsignedWord(c - '0') }
+    if c >= 'A' and c <= 'F' { return UnsignedWord(c - 'A') + 10 }
+    if c >= 'a' and c <= 'f' { return UnsignedWord(c - 'a') + 10 }
+    256
+}
+// Decode exactly once. Query separators are permitted only before exact inventory and rooted-path checks.
+function decode_path(input: &Slice<UInt8>, output: &mutable Slice<UInt8>, escaped_slash: Bool) -> UnsignedWord
+    effects { read(input), write(output) } {
+    let mutable i: UnsignedWord = 0
+    let mutable used: UnsignedWord = 0
+    while i < input.len {
+        let mutable c = input[i]
+        if c == '%' {
+            if input.len - i < 3 { return 0 }
+            let high = hexadecimal(input[i + 1]); let low = hexadecimal(input[i + 2])
+            if high > 15 or low > 15 { return 0 }
+            c = UInt8(high * 16 + low)
+            if (c == '/' and escaped_slash == false) or c == '\\' or c == '%' { return 0 }
+            i = i + 2
+        }
+        if c < 32 or c == 127 or c == '\\' or c == 0 or c == '?' or c == '#' or used >= output.len { return 0 }
+        output[used] = c; used = used + 1; i = i + 1
+    }
+    used
+}
+function allowed_source(path: &Slice<UInt8>, inventory: &Slice<UInt8>) -> Bool
+    effects { read(path), read(inventory) } {
+    if path.len == 0 or path[0] == '/' { return false }
+    let mutable first: UnsignedWord = 0
+    let mutable i: UnsignedWord = 0
+    while i <= inventory.len {
+        if i < inventory.len and inventory[i] == 0 { return false }
+        if i == inventory.len or inventory[i] == '\n' {
+            if equal(path, &inventory[first..i]) { return true }
+            first = i + 1
+        }
+        i = i + 1
+    }
+    false
+}
+// Opaque artifact IDs are canonical lowercase hexadecimal, never decoded user paths.
+// Sharding keeps every filesystem component within the rooted provider's 255-byte limit.
+function artifact_path(key: &Slice<UInt8>, prefix: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> UnsignedWord
+    effects { read(key), read(prefix), write(output) } {
+    if key.len == 0 or key.len > 2048 or key.len modulo 2 != 0 { return 0 }
+    let mutable i: UnsignedWord = 0
+    while i < key.len {
+        let c = key[i]
+        if (c < '0' or c > '9') and (c < 'a' or c > 'f') { return 0 }
+        i = i + 1
+    }
+    let mutable at = copy_at(output, 0, prefix)
+    if at == 0 { return 0 }
+    i = 0
+    while i < key.len {
+        if i > 0 and i modulo 240 == 0 {
+            at = copy_at(output, at, &"/")
+            if at == 0 { return 0 }
+        }
+        if at >= output.len { return 0 }
+        output[at] = key[i]; at = at + 1; i = i + 1
+    }
+    copy_at(output, at, &".json")
+}
+function open_relative(parent: O.Directory, path: &Slice<UInt8>) -> O.File
+    imports O = RootedDirectories, C = RelativePath effects { host_io, read(path) } {
+    match C.component(path, 255) {
+        Leaf(end) => { let file = O.open_file(&parent, &path[0..end]); O.close(parent); file },
+        Directory(end, next) => {
+            let child = O.open_child(&parent, &path[0..end]); O.close(parent)
+            open_relative(child, &path[next..path.len])
+        },
+        InvalidComponent => { let file = O.open_file(&parent, &""); O.close(parent); file },
+    }
+}
+function load_relative(root: &Slice<UInt8>, path: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> LoadedFile
+    imports O = RootedDirectories effects { host_io, read(root), read(path), write(output) } {
+    let directory = O.open_root(root)
+    let file = open_relative(directory, path)
+    if O.file_error(&file) != 0 { O.close_file(file); return LoadedFile { ok: false, length: 0 } }
+    let mutable used: UnsignedWord = 0
+    let mutable success = false
+    let mutable reading = true
+    while reading and used < output.len {
+        match O.read_at(&file, used, &mutable output[used..output.len]) {
+            ReadProgress(count) => { if count > output.len - used { reading = false } else { used = used + count } },
+            ReadEnd => { success = true; reading = false },
+            ReadInterrupted => {},
+            ReadIdle => { reading = false },
+            ReadFailed(_) => { reading = false },
+        }
+    }
+    if used == output.len {
+        let mutable probe: [UInt8; 1] = [0]
+        match O.read_at(&file, used, &mutable probe) { ReadEnd => { success = true }, ReadProgress(_) => {}, ReadInterrupted => {}, ReadIdle => {}, ReadFailed(_) => {} }
+    }
+    O.close_file(file)
+    LoadedFile { ok: success, length: used }
+}
+function root_path(root: &Slice<UInt8>, suffix: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> UnsignedWord
+    effects { read(root), read(suffix), write(output) } {
+    let end = copy_at(output, 0, root)
+    if end == 0 { return 0 }
+    let next = copy_at(output, end, suffix)
+    if next == 0 or next >= output.len { return 0 }
+    output[next] = 0; next + 1
+}
+function clock_now() -> UnsignedWord imports C = Clock effects { host_io } {
+    match C.monotonic_nanoseconds() { Reading(now) => now, ClockUnavailable => 0 }
+}
+function queue_response_with_cache(peer: &mutable Peer, output: &mutable Slice<UInt8>, code: UInt16, mime: &Slice<UInt8>, cache: &Slice<UInt8>, length: UnsignedWord, head: Bool) -> Bool
+    effects { read(peer), write(peer), write(output), read(mime), read(cache) } {
+    if output.len < BODY_START or length > output.len - BODY_START { return false }
+    let mutable at = copy_at(output, 0, &"HTTP/1.1 ")
+    at = decimal(output, at, UnsignedWord(code))
+    at = copy_at(output, at, &" Response\r\nContent-Type: ")
+    at = copy_at(output, at, mime)
+    if code != 204 {
+        at = copy_at(output, at, &"\r\nContent-Length: ")
+        at = decimal(output, at, length)
+    }
+    at = copy_at(output, at, &"\r\nConnection: close\r\nCache-Control: ")
+    at = copy_at(output, at, cache)
+    at = copy_at(output, at, &"\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\n\r\n")
+    if at == 0 or at > BODY_START { return false }
+    peer.phase = 1; peer.header_end = at; peer.body_end = if head { BODY_START } else { BODY_START + length }; peer.sent = 0
+    true
+}
+function queue_response(peer: &mutable Peer, output: &mutable Slice<UInt8>, code: UInt16, mime: &Slice<UInt8>, length: UnsignedWord, head: Bool) -> Bool
+    effects { read(peer), write(peer), write(output), read(mime) } {
+    if equal(mime, &"text/html; charset=utf-8") {
+        return queue_response_with_cache(peer, output, code, mime, &"public, no-cache, no-transform", length, head)
+    }
+    queue_response_with_cache(peer, output, code, mime, &"no-cache", length, head)
+}
+function error_response(peer: &mutable Peer, output: &mutable Slice<UInt8>, code: UInt16, head: Bool) -> Bool
+    effects { read(peer), write(peer), write(output) } {
+    let end = copy_at(output, BODY_START, &"Request unavailable\n")
+    if end < BODY_START { return false }
+    queue_response(peer, output, code, &"text/plain; charset=utf-8", end - BODY_START, head)
+}
+function mime_type(path: &Slice<UInt8>) -> UInt8 effects { read(path) } {
+    if ends(path, &".html") { return 1 }
+    if ends(path, &".js") { return 2 }
+    if ends(path, &".css") { return 3 }
+    if ends(path, &".svg") { return 4 }
+    if ends(path, &".png") { return 5 }
+    if ends(path, &".ico") { return 6 }
+    if ends(path, &".woff2") { return 7 }
+    8
+}
+function contains_bytes(input: &Slice<UInt8>, needle: &Slice<UInt8>) -> Bool effects { read(input), read(needle) } {
+    if needle.len > input.len { return false }
+    let mutable i: UnsignedWord = 0
+    while i <= input.len - needle.len {
+        if equal(&input[i..i + needle.len], needle) { return true }
+        i = i + 1
+    }
+    false
+}
+// Native scanner emits this canonical terminal record only after complete traversal.
+function complete_snapshot(input: &Slice<UInt8>) -> Bool effects { read(input) } {
+    if input.len < 2 or input[input.len - 1] != '\n' { return false }
+    let mutable start = input.len - 1
+    while start > 0 and input[start - 1] != '\n' { start = start - 1 }
+    begins(&input[start..input.len], &"{\"kind\":\"summary\",")
+        and (contains_bytes(&input[start..input.len], &",\"complete\":true,") or ends(&input[start..input.len], &",\"complete\":true}\n"))
+}
+function finish_file(peer: &mutable Peer, output: &mutable Slice<UInt8>, root: &Slice<UInt8>, path: &Slice<UInt8>, kind: UInt8, head: Bool) -> Bool
+    effects { host_io, read(peer), write(peer), read(output), write(output), read(root), read(path) } {
+    if output.len < BODY_START { return false }
+    let file = load_relative(root, path, &mutable output[BODY_START..output.len])
+    if file.ok == false { return error_response(peer, output, if kind == 11 { 503 } else { 404 }, head) }
+    if kind == 9 and complete_snapshot(&output[BODY_START..BODY_START + file.length]) == false { return error_response(peer, output, 503, head) }
+    if kind == 1 { return queue_response(peer, output, 200, &"text/html; charset=utf-8", file.length, head) }
+    if kind == 2 { return queue_response(peer, output, 200, &"text/javascript; charset=utf-8", file.length, head) }
+    if kind == 3 { return queue_response(peer, output, 200, &"text/css; charset=utf-8", file.length, head) }
+    if kind == 4 { return queue_response(peer, output, 200, &"image/svg+xml", file.length, head) }
+    if kind == 5 { return queue_response(peer, output, 200, &"image/png", file.length, head) }
+    if kind == 6 { return queue_response(peer, output, 200, &"image/x-icon", file.length, head) }
+    if kind == 7 { return queue_response(peer, output, 200, &"font/woff2", file.length, head) }
+    if kind == 9 { return queue_response(peer, output, 200, &"application/x-ndjson; charset=utf-8", file.length, head) }
+    if kind == 10 or kind == 11 { return queue_response(peer, output, 200, &"application/json; charset=utf-8", file.length, head) }
+    queue_response(peer, output, 200, &"text/plain; charset=utf-8", file.length, head)
+}
+function route(peer: &mutable Peer, input: &Slice<UInt8>, output: &mutable Slice<UInt8>, paths: &Slice<UInt8>, lengths: ConfigLengths, inventory: &mutable Slice<UInt8>) -> Bool
+    imports H = Http, S = HttpServer effects { host_io, read(peer), write(peer), read(input), read(output), write(output), read(paths), read(inventory), write(inventory) } {
+    let end = H.framing_head_end(input)
+    if end == 0 { return true }
+    if end > input.len { return false }
+    let request = S.inspect_head(&input[0..end], INPUT_BYTES, 0)
+    // A rejected request can still have late body framing in the socket. Finish
+    // the response, then discard bounded input before closing to avoid TCP reset.
+    peer.drain = request.status != 0 or (request.method != 1 and request.method != 3) or request.chunked or request.body_remaining != 0
+    if request.status != 0 { return error_response(peer, output, request.status, false) }
+    let head = request.method == 3
+    if request.method != 1 and head == false { return error_response(peer, output, 405, false) }
+    if request.chunked or request.body_remaining != 0 { return error_response(peer, output, 400, head) }
+    if request.target_start >= request.target_end or request.target_end > end { return error_response(peer, output, 400, head) }
+    route_collection(peer, &input[request.target_start..request.target_end], output, paths, lengths, inventory, head)
+}
+record RegisteredRepository { found: Bool, prefix_first: UnsignedWord, prefix_end: UnsignedWord }
+function registered_repository(selector: &Slice<UInt8>, by_key: Bool, registry: &Slice<UInt8>) -> RegisteredRepository
+    effects { read(selector), read(registry) } {
+    let mutable first: UnsignedWord = 0; let mutable i: UnsignedWord = 0
+    while i <= registry.len {
+        if i < registry.len and registry[i] == 0 { return RegisteredRepository { found: false, prefix_first: 0, prefix_end: 0 } }
+        if i == registry.len or registry[i] == '\n' {
+            let mutable key_end = first
+            while key_end < i and registry[key_end] != '\t' { key_end = key_end + 1 }
+            let mutable prefix_end = key_end + 1
+            while prefix_end < i and registry[prefix_end] != '\t' { prefix_end = prefix_end + 1 }
+            if key_end < i and prefix_end < i {
+                let base_start = prefix_end + 1
+                let base_size = i - base_start
+                let mutable matches = false
+                if selector.len == 0 { matches = true }
+                else if by_key { matches = equal(selector, &registry[first..key_end]) }
+                else if base_size > 0 and begins(selector, &registry[base_start..i]) {
+                    matches = selector.len == base_size or selector[base_size] == '/'
+                }
+                if matches { return RegisteredRepository { found: true, prefix_first: key_end + 1, prefix_end: prefix_end } }
+            }
+            first = i + 1
+        }
+        i = i + 1
+    }
+    RegisteredRepository { found: false, prefix_first: 0, prefix_end: 0 }
+}
+function collection_root(default_data: &Slice<UInt8>, prefix: &Slice<UInt8>, suffix: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> UnsignedWord
+    effects { read(default_data), read(prefix), read(suffix), write(output) } {
+    // main constructs default_data as absolute RELEASE_ROOT + '/data' + NUL.
+    if default_data.len < 6 { return 0 }
+    let at = copy_at(output, 0, &default_data[0..default_data.len - 6])
+    let next = copy_at(output, at, &"/")
+    let ending = copy_at(output, next, prefix)
+    let count = copy_at(output, ending, suffix)
+    if at == 0 or next == 0 or ending == 0 or count == 0 or count >= output.len { return 0 }
+    output[count] = 0; count + 1
+}
+function live_asset_mime(filename: &Slice<UInt8>) -> UInt8 effects { read(filename) } {
+    if filename.len < 5 or filename.len > 128 { return 0 }
+    let mutable dot: UnsignedWord = 0
+    while dot < filename.len and filename[dot] != '.' {
+        let c = filename[dot]
+        if (c < 'a' or c > 'z') and (c < '0' or c > '9') and c != '-' { return 0 }
+        dot = dot + 1
+    }
+    if dot == 0 or dot >= filename.len { return 0 }
+    if equal(&filename[dot..filename.len], &".png") { return 1 }
+    if equal(&filename[dot..filename.len], &".jpg") { return 2 }
+    if equal(&filename[dot..filename.len], &".webp") { return 3 }
+    0
+}
+function live_book_response(peer: &mutable Peer, output: &mutable Slice<UInt8>, live: &Slice<UInt8>, key: &Slice<UInt8>, target: &Slice<UInt8>, head: Bool) -> Bool
+    effects { host_io, read(peer), write(peer), read(output), write(output), read(live), read(key), read(target) } {
+    let is_book = equal(target, &"live-book")
+    if live.len == 0 or output.len < BODY_START + LIVE_FILE_BYTES {
+        if is_book { return queue_response_with_cache(peer, output, 204, &"application/json; charset=utf-8", &"no-store", 0, head) }
+        return error_response(peer, output, 404, head)
+    }
+    let mutable path: [UInt8; 512] = [0; 512]
+    let start = copy_at(&mutable path, 0, key)
+    if start == 0 { return error_response(peer, output, 404, head) }
+    let mutable kind: UInt8 = 0
+    let mutable size: UnsignedWord = 0
+    if is_book {
+        size = copy_at(&mutable path, start, &"/book.json")
+    } else {
+        kind = live_asset_mime(&target[17..target.len])
+        if kind == 0 { return error_response(peer, output, 404, head) }
+        let at = copy_at(&mutable path, start, &"/assets/")
+        if at == 0 { return error_response(peer, output, 404, head) }
+        size = copy_at(&mutable path, at, &target[17..target.len])
+    }
+    if size == 0 { return error_response(peer, output, 404, head) }
+    let file = load_relative(live, &path[0..size], &mutable output[BODY_START..BODY_START + LIVE_FILE_BYTES])
+    if file.ok == false {
+        if is_book { return queue_response_with_cache(peer, output, 204, &"application/json; charset=utf-8", &"no-store", 0, head) }
+        return error_response(peer, output, 404, head)
+    }
+    if kind == 1 { return queue_response_with_cache(peer, output, 200, &"image/png", &"no-store", file.length, head) }
+    if kind == 2 { return queue_response_with_cache(peer, output, 200, &"image/jpeg", &"no-store", file.length, head) }
+    if kind == 3 { return queue_response_with_cache(peer, output, 200, &"image/webp", &"no-store", file.length, head) }
+    queue_response_with_cache(peer, output, 200, &"application/json; charset=utf-8", &"no-store", file.length, head)
+}
+function route_collection(peer: &mutable Peer, target: &Slice<UInt8>, output: &mutable Slice<UInt8>, paths: &Slice<UInt8>, lengths: ConfigLengths, inventory: &mutable Slice<UInt8>, head: Bool) -> Bool
+    effects { host_io, read(peer), write(peer), read(target), read(output), write(output), read(paths), read(inventory), write(inventory) } {
+    if equal(target, &"/api/repositories") { return finish_file(peer, output, &paths[4096..4096 + lengths.data], &"repositories.json", 11, head) }
+    if equal(target, &"/") or begins(target, &"/?") or equal(target, &"/index.html") or begins(target, &"/index.html?") {
+        return finish_file(peer, output, &paths[0..lengths.web], &"index.html", 1, head)
+    }
+    // Global assets cannot become repository routes, even when missing or malformed.
+    if begins(target, &"/assets/") { return route_target(peer, target, output, &paths[0..lengths.web], &paths[4096..4096 + lengths.data], &paths[8192..8192 + lengths.source], &inventory[0..inventory.len], head) }
+    let mutable rewritten: [UInt8; 16384] = [0; 16384]
+    let mutable rewritten_size: UnsignedWord = 0
+    let mutable selected = RegisteredRepository { found: false, prefix_first: 0, prefix_end: 0 }
+    let registry_start = ALLOWLIST_BYTES + 131072
+    if begins(target, &"/api/repositories/") {
+        let mutable end: UnsignedWord = 18
+        while end < target.len and target[end] != '/' { end = end + 1 }
+        if end == 18 or end >= target.len { return error_response(peer, output, 404, head) }
+        selected = registered_repository(&target[18..end], true, &inventory[registry_start..inventory.len])
+        if equal(&target[end + 1..target.len], &"live-book") or begins(&target[end + 1..target.len], &"live-book/assets/") {
+            if selected.found == false { return error_response(peer, output, 404, head) }
+            return live_book_response(peer, output, &paths[12288..12288 + lengths.live], &target[18..end], &target[end + 1..target.len], head)
+        }
+        let at = copy_at(&mutable rewritten, 0, &"/api/")
+        rewritten_size = copy_at(&mutable rewritten, at, &target[end + 1..target.len])
+        if rewritten_size == 0 { return error_response(peer, output, 400, head) }
+        // A nested repository selector is never delegated as a default API.
+        if begins(&rewritten[0..rewritten_size], &"/api/repositories") { return error_response(peer, output, 404, head) }
+    } else if begins(target, &"/api/") or equal(target, &"/healthz") or equal(target, &"/graph.ndjson") {
+        selected = registered_repository(&"", false, &inventory[registry_start..inventory.len])
+    } else {
+        let mutable path_end: UnsignedWord = 0
+        while path_end < target.len and target[path_end] != '?' { path_end = path_end + 1 }
+        let count = decode_path(&target[0..path_end], &mutable rewritten, false)
+        if count == 0 { return error_response(peer, output, 400, head) }
+        selected = registered_repository(&rewritten[0..count], false, &inventory[registry_start..inventory.len])
+    }
+    if selected.found == false { return error_response(peer, output, 404, head) }
+    let mutable repo_data: [UInt8; 4096] = [0; 4096]
+    let mutable repo_source: [UInt8; 4096] = [0; 4096]
+    let mutable data_size: UnsignedWord = 0; let mutable source_size: UnsignedWord = 0
+    if selected.prefix_first == selected.prefix_end {
+        data_size = copy_at(&mutable repo_data, 0, &paths[4096..4096 + lengths.data])
+        source_size = copy_at(&mutable repo_source, 0, &paths[8192..8192 + lengths.source])
+    } else {
+        data_size = collection_root(&paths[4096..4096 + lengths.data], &inventory[registry_start + selected.prefix_first..registry_start + selected.prefix_end], &"/data", &mutable repo_data)
+        source_size = collection_root(&paths[4096..4096 + lengths.data], &inventory[registry_start + selected.prefix_first..registry_start + selected.prefix_end], &"/source", &mutable repo_source)
+    }
+    if data_size == 0 or source_size == 0 { return error_response(peer, output, 503, head) }
+    let allowlist = load_relative(&repo_data[0..data_size], &"source-allowlist.txt", &mutable inventory[0..ALLOWLIST_BYTES])
+    let bases = load_relative(&repo_data[0..data_size], &"routes-bases.txt", &mutable inventory[ALLOWLIST_BYTES..ALLOWLIST_BYTES + 65536])
+    let pages = load_relative(&repo_data[0..data_size], &"routes-pages.txt", &mutable inventory[ALLOWLIST_BYTES + 65536..ALLOWLIST_BYTES + 131072])
+    if allowlist.ok == false or bases.ok == false or pages.ok == false { return error_response(peer, output, 503, head) }
+    if allowlist.length < ALLOWLIST_BYTES { inventory[allowlist.length] = 0 }
+    if bases.length < 65536 { inventory[ALLOWLIST_BYTES + bases.length] = 0 }
+    if pages.length < 65536 { inventory[ALLOWLIST_BYTES + 65536 + pages.length] = 0 }
+    if rewritten_size > 0 { return route_target(peer, &rewritten[0..rewritten_size], output, &paths[0..lengths.web], &repo_data[0..data_size], &repo_source[0..source_size], &inventory[0..inventory.len], head) }
+    route_target(peer, target, output, &paths[0..lengths.web], &repo_data[0..data_size], &repo_source[0..source_size], &inventory[0..inventory.len], head)
+}
+function route_target(peer: &mutable Peer, target: &Slice<UInt8>, output: &mutable Slice<UInt8>, web: &Slice<UInt8>, data: &Slice<UInt8>, source: &Slice<UInt8>, inventory: &Slice<UInt8>, head: Bool) -> Bool
+    effects { host_io, read(peer), write(peer), read(target), read(output), write(output), read(web), read(data), read(source), read(inventory) } {
+    if equal(target, &"/api/snapshot") or equal(target, &"/graph.ndjson") { return finish_file(peer, output, data, &"snapshot.ndjson", 9, head) }
+    if equal(target, &"/api/meta") { return finish_file(peer, output, data, &"meta.json", 10, head) }
+    if equal(target, &"/api/architecture") { return finish_file(peer, output, data, &"architecture/index.json", 11, head) }
+    if equal(target, &"/api/catalog") { return finish_file(peer, output, data, &"architecture/catalog.json", 11, head) }
+    if equal(target, &"/api/routes") { return finish_file(peer, output, data, &"routes.json", 11, head) }
+    if equal(target, &"/healthz") {
+        let mutable probe: [UInt8; 4096] = [0; 4096]
+        let meta = load_relative(data, &"meta.json", &mutable probe)
+        if meta.ok == false { return error_response(peer, output, 503, head) }
+        let snapshot = load_relative(data, &"snapshot.ndjson", &mutable output[BODY_START..output.len])
+        if snapshot.ok == false or complete_snapshot(&output[BODY_START..BODY_START + snapshot.length]) == false { return error_response(peer, output, 503, head) }
+        let ending = copy_at(output, BODY_START, &"{\"ready\":true,\"engine\":\"truss-native\",\"source\":\"immutable-public-snapshot\"}\n")
+        return queue_response(peer, output, 200, &"application/json; charset=utf-8", ending - BODY_START, head)
+    }
+    let mutable decoded: [UInt8; 4096] = [0; 4096]
+    if begins(target, &"/api/scope?id=") {
+        let count = artifact_path(&target[14..target.len], &"architecture/scopes/", &mutable decoded)
+        if count == 0 { return error_response(peer, output, 400, head) }
+        return finish_file(peer, output, data, &decoded[0..count], 10, head)
+    }
+    if begins(target, &"/api/source?path=") {
+        let count = decode_path(&target[17..target.len], &mutable decoded, true)
+        if count == 0 or allowed_source(&decoded[0..count], &inventory[0..ALLOWLIST_BYTES]) == false { return error_response(peer, output, 403, head) }
+        return finish_file(peer, output, source, &decoded[0..count], 8, head)
+    }
+    if equal(target, &"/") or begins(target, &"/?") or equal(target, &"/index.html") or begins(target, &"/index.html?") {
+        return finish_file(peer, output, web, &"index.html", 1, head)
+    }
+    if begins(target, &"/assets/") {
+        let count = decode_path(&target[1..target.len], &mutable decoded, false)
+        if count == 0 { return error_response(peer, output, 400, head) }
+        return finish_file(peer, output, web, &decoded[0..count], mime_type(&decoded[0..count]), head)
+    }
+    // Only published repository namespaces can reach the SPA. API/static misses
+    // have no catch-all fallback. Queries select view state, never filesystem paths.
+    if begins(target, &"/api/") or begins(target, &"/assets/") { return error_response(peer, output, 404, head) }
+    let mutable path_end: UnsignedWord = 0
+    while path_end < target.len and target[path_end] != '?' { path_end = path_end + 1 }
+    let count = decode_path(&target[0..path_end], &mutable decoded, false)
+    if count == 0 { return error_response(peer, output, 400, head) }
+    let base = repository_base(&decoded[0..count], &inventory[ALLOWLIST_BYTES..ALLOWLIST_BYTES + 65536])
+    if base == 0 { return error_response(peer, output, 404, head) }
+    if book_bookmark(&decoded[base..count]) or allowed_source(&decoded[1..count], &inventory[ALLOWLIST_BYTES + 65536..ALLOWLIST_BYTES + 131072]) {
+        return finish_file(peer, output, web, &"index.html", 1, head)
+    }
+    if begins(&decoded[base..count], &"/source/") {
+        if allowed_source(&decoded[base + 8..count], &inventory[0..ALLOWLIST_BYTES]) == false { return error_response(peer, output, 404, head) }
+        let source_file = load_relative(source, &decoded[base + 8..count], &mutable output[BODY_START..output.len])
+        if source_file.ok == false { return error_response(peer, output, 404, head) }
+        return finish_file(peer, output, web, &"index.html", 1, head)
+    }
+    if begins(&decoded[base..count], &"/explore/") {
+        let mutable scope_id: [UInt8; 1024] = [0; 1024]
+        let size = scope_route_id(&decoded[base + 9..count], &mutable scope_id)
+        if size == 0 { return error_response(peer, output, 404, head) }
+        let mutable key: [UInt8; 2048] = [0; 2048]
+        let key_size = hex_identity(&scope_id[0..size], &mutable key)
+        let artifact_size = artifact_path(&key[0..key_size], &"architecture/scopes/", &mutable decoded)
+        if artifact_size == 0 { return error_response(peer, output, 404, head) }
+        let scope = load_relative(data, &decoded[0..artifact_size], &mutable output[BODY_START..output.len])
+        if scope.ok == false { return error_response(peer, output, 404, head) }
+        return finish_file(peer, output, web, &"index.html", 1, head)
+    }
+    error_response(peer, output, 404, head)
+}
+// Saved chapter and reference paths open the current reader without an old edition index.
+function book_bookmark(suffix: &Slice<UInt8>) -> Bool effects { read(suffix) } {
+    if equal(suffix, &"/reference") or equal(suffix, &"/reference/glossary") or equal(suffix, &"/reference/sources")
+        or equal(suffix, &"/reference/evidence") or equal(suffix, &"/reference/edition") { return true }
+    if suffix.len <= 10 or suffix.len > 100 or begins(suffix, &"/chapters/") == false { return false }
+    let mutable i: UnsignedWord = 10
+    let mutable segment_start = true
+    while i < suffix.len {
+        let c = suffix[i]
+        if c == '-' and segment_start == false { segment_start = true }
+        else if (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') { segment_start = false }
+        else { return false }
+        i = i + 1
+    }
+    segment_start == false
+}
+// Prefix matching requires a complete published namespace, never /repo-other.
+function repository_base(path: &Slice<UInt8>, bases: &Slice<UInt8>) -> UnsignedWord
+    effects { read(path), read(bases) } {
+    let mutable first: UnsignedWord = 0; let mutable i: UnsignedWord = 0
+    while i <= bases.len {
+        if i < bases.len and bases[i] == 0 { return 0 }
+        if i == bases.len or bases[i] == '\n' {
+            let size = i - first
+            if size > 0 and begins(path, &bases[first..i]) {
+                if path.len == size or path[size] == '/' { return size }
+            }
+            first = i + 1
+        }
+        i = i + 1
+    }
+    0
+}
+function scope_route_id(route: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> UnsignedWord
+    effects { read(route), write(output) } {
+    let mutable end: UnsignedWord = 0
+    while end < route.len and route[end] != '/' { end = end + 1 }
+    if end == 0 or end + 1 >= route.len { return 0 }
+    if equal(&route[0..end], &"repo") == false and equal(&route[0..end], &"area") == false and equal(&route[0..end], &"subsystem") == false and equal(&route[0..end], &"component") == false and equal(&route[0..end], &"file") == false and equal(&route[0..end], &"symbol") == false { return 0 }
+    let at = copy_at(output, 0, &route[0..end])
+    let next = copy_at(output, at, &":")
+    if next == 0 { return 0 }
+    copy_at(output, next, &route[end + 1..route.len])
+}
+function hex_digit(value: UnsignedWord) -> UInt8 { if value < 10 { UInt8(value) + '0' } else { UInt8(value - 10) + 'a' } }
+function hex_identity(input: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> UnsignedWord
+    effects { read(input), write(output) } {
+    if input.len > output.len / 2 { return 0 }
+    let mutable i: UnsignedWord = 0
+    while i < input.len {
+        output[i * 2] = hex_digit(UnsignedWord(input[i]) / 16)
+        output[i * 2 + 1] = hex_digit(UnsignedWord(input[i]) modulo 16)
+        i = i + 1
+    }
+    input.len * 2
+}
+function retire_peer(reactor: &mutable R.Reactor, peer: &mutable Peer) -> Bool
+    imports R = TcpReactor effects { host_io, read(reactor), write(reactor), read(peer), write(peer) } {
+    if peer.slot == 0 { return true }
+    let retired = R.retire(reactor, R.ReactorToken { slot: peer.slot, generation: peer.generation })
+    peer.slot = 0; peer.phase = 0; peer.used = 0; peer.drain = false; retired
+}
+function service_peer(reactor: &mutable R.Reactor, peer: &mutable Peer, input: &mutable Slice<UInt8>, output: &mutable Slice<UInt8>, events: UInt8, paths: &Slice<UInt8>, lengths: ConfigLengths, inventory: &mutable Slice<UInt8>) -> Bool
+    imports R = TcpReactor effects { host_io, read(reactor), write(reactor), read(peer), write(peer), read(input), write(input), read(output), write(output), read(paths), read(inventory), write(inventory) } {
+    if peer.slot == 0 { return true }
+    let token = R.ReactorToken { slot: peer.slot, generation: peer.generation }
+    if peer.phase == 0 and events modulo 2 == 1 {
+        if peer.used >= input.len { peer.drain = true; if error_response(peer, output, 431, false) == false { return false } }
+        else {
+            let used = peer.used
+            match R.receive(&reactor, token, &mutable input[used..input.len]) {
+                Progress(count) => {
+                    if count > input.len - used { return false }
+                    peer.used = used + count
+                    if route(peer, &input[0..peer.used], output, paths, lengths, inventory) == false { return false }
+                    if peer.phase == 0 and peer.used >= input.len { peer.drain = true; if error_response(peer, output, 431, false) == false { return false } }
+                },
+                Idle => {}, WouldBlock => {}, Interrupted => {},
+                End => { return retire_peer(reactor, peer) }, StaleToken => { return retire_peer(reactor, peer) },
+                TransferFailed(_) => { return retire_peer(reactor, peer) },
+            }
+        }
+    }
+    if peer.phase == 1 and peer.sent >= peer.header_end { peer.phase = 2; peer.sent = BODY_START }
+    if peer.phase == 2 and peer.sent >= peer.body_end {
+        if peer.drain {
+            peer.phase = 3; peer.used = 0; peer.deadline = clock_now() + DRAIN_LIFETIME
+        } else { return retire_peer(reactor, peer) }
+    }
+    if peer.phase == 3 {
+        if peer.used >= input.len { return retire_peer(reactor, peer) }
+        if events modulo 2 == 1 {
+            let available = input.len - peer.used
+            match R.receive(&reactor, token, &mutable input[0..available]) {
+                Progress(count) => {
+                    if count > available { return false }
+                    peer.used = peer.used + count
+                    if peer.used >= input.len { return retire_peer(reactor, peer) }
+                },
+                Idle => {}, WouldBlock => {}, Interrupted => {},
+                End => { return retire_peer(reactor, peer) }, StaleToken => { return retire_peer(reactor, peer) },
+                TransferFailed(_) => { return retire_peer(reactor, peer) },
+            }
+        }
+        if events >= 8 { return retire_peer(reactor, peer) }
+        // The absolute drain deadline is never extended by additional traffic.
+        return R.interest(reactor, token, true, false)
+    }
+    if peer.phase > 0 {
+        let end = if peer.phase == 1 { peer.header_end } else { peer.body_end }
+        let sent = peer.sent
+        if sent > end or end > output.len { return false }
+        match R.send(&reactor, token, &output[sent..end]) {
+            Progress(count) => { if count > end - sent { return false }; peer.sent = sent + count
+                peer.deadline = clock_now() + PEER_LIFETIME },
+            Idle => {}, WouldBlock => {}, Interrupted => {},
+            End => { return retire_peer(reactor, peer) }, StaleToken => { return retire_peer(reactor, peer) },
+            TransferFailed(_) => { return retire_peer(reactor, peer) },
+        }
+    }
+    if events >= 8 { return retire_peer(reactor, peer) }
+    if peer.slot != 0 { return R.interest(reactor, token, peer.phase == 0, peer.phase != 0) }
+    true
+}
+function serve(reactor: &mutable R.Reactor, first_output: &mutable Slice<UInt8>, second_output: &mutable Slice<UInt8>, paths: &Slice<UInt8>, lengths: ConfigLengths, inventory: &mutable Slice<UInt8>) -> UInt8
+    imports R = TcpReactor effects { host_io, read(reactor), write(reactor), read(first_output), write(first_output), read(second_output), write(second_output), read(paths), read(inventory), write(inventory) } {
+    let mutable first = empty_peer(); let mutable second = empty_peer()
+    let mutable first_input: [UInt8; INPUT_BYTES] = [0; INPUT_BYTES]
+    let mutable second_input: [UInt8; INPUT_BYTES] = [0; INPUT_BYTES]
+    while true {
+        let now = clock_now()
+        if now == 0 { return 5 }
+        if first.slot != 0 and now >= first.deadline { retire_peer(reactor, &mutable first); }
+        if second.slot != 0 and now >= second.deadline { retire_peer(reactor, &mutable second); }
+        let batch = R.wait(&reactor, 50, false)
+        match batch.state {
+            WaitReady => {
+                if batch.listener {
+                    match R.accept(reactor) {
+                        Accepted(slot, generation) => {
+                            let ready = Peer { slot: slot, generation: generation, phase: 0, used: 0, header_end: 0, body_end: BODY_START, sent: 0, deadline: now + PEER_LIFETIME, drain: false }
+                            if slot == 1 and first.slot == 0 { first = ready }
+                            else if slot == 2 and second.slot == 0 { second = ready }
+                            else { return 6 }
+                        },
+                        AcceptWouldBlock => {}, AcceptFull => {}, AcceptInterrupted => {}, AcceptFailed(_) => { return 7 },
+                    }
+                }
+                if batch.first_generation == first.generation {
+                    if service_peer(reactor, &mutable first, &mutable first_input, first_output, batch.first, paths, lengths, inventory) == false { return 8 }
+                }
+                if batch.second_generation == second.generation {
+                    if service_peer(reactor, &mutable second, &mutable second_input, second_output, batch.second, paths, lengths, inventory) == false { return 9 }
+                }
+            },
+            WaitIdle => {}, WaitInterrupted => {}, WaitCancelled => { return 0 }, WaitFailed => { return 10 },
+        }
+    }
+    0
+}
+function argument(index: UnsignedWord, output: &mutable Slice<UInt8>) -> UnsignedWord
+    imports P = Process effects { host_io, write(output) } {
+    match P.copy_argument(index, output) { Present(count) => if count > 0 and count <= output.len { count - 1 } else { 0 }, Missing => 0, Truncated => 0 }
+}
+function parse_port(input: &Slice<UInt8>) -> UnsignedWord effects { read(input) } {
+    let mutable value: UnsignedWord = 0; let mutable i: UnsignedWord = 0
+    if input.len == 0 { return 0 }
+    while i < input.len {
+        if input[i] < '0' or input[i] > '9' or value > 6553 { return 0 }
+        value = value * 10 + UnsignedWord(input[i] - '0')
+        if value > 65535 { return 0 }; i = i + 1
+    }
+    value
+}
+function live_root(output: &mutable Slice<UInt8>) -> UnsignedWord imports E = Env effects { host_io, read(output), write(output) } {
+    match E.lookup(&"CODE_CRAWL_LIVE_BOOK_ROOT", output) {
+        EnvWritten(count) => {
+            if count == 0 or count >= output.len or output[0] != '/' { return 0 }
+            output[count] = 0; count + 1
+        },
+        EnvMissing => 0, EnvEmpty => 0, EnvInsufficient(_) => 0,
+        EnvInvalidName => 0, EnvValueLimit => 0, EnvEntryLimit => 0,
+    }
+}
+function main() -> UInt8 imports P = Process, M = Memory, R = TcpReactor, F = Files effects { host_io } {
+    if P.argument_count() != 4 { F.write_all_error(&"Usage: code-crawl-service PORT RELEASE_ROOT SOURCE_ROOT\n"); return 2 }
+    let mutable word: [UInt8; 32] = [0; 32]
+    let size = argument(1, &mutable word); let port = parse_port(&word[0..size])
+    if port == 0 { return 2 }
+    let mutable root: [UInt8; 4096] = [0; 4096]; let root_size = argument(2, &mutable root)
+    let mutable source: [UInt8; 4096] = [0; 4096]; let source_size = argument(3, &mutable source)
+    if root_size == 0 or source_size == 0 or root[0] != '/' or source[0] != '/' { return 2 }
+    let mutable web: [UInt8; 4096] = [0; 4096]; let mutable data: [UInt8; 4096] = [0; 4096]
+    let web_size = root_path(&root[0..root_size], &"/web/dist", &mutable web)
+    let data_size = root_path(&root[0..root_size], &"/data", &mutable data)
+    if web_size == 0 or data_size == 0 { return 2 }
+    let mutable inventory = M.reserve(ALLOWLIST_BYTES + 196608)
+    let mutable first = M.reserve(OUTPUT_BYTES); let mutable second = M.reserve(OUTPUT_BYTES)
+    if inventory.len != ALLOWLIST_BYTES + 196608 or first.len != OUTPUT_BYTES or second.len != OUTPUT_BYTES {
+        M.release(inventory); M.release(first); M.release(second); return 3
+    }
+    let loaded = load_relative(&data[0..data_size], &"source-allowlist.txt", &mutable inventory[0..ALLOWLIST_BYTES])
+    if loaded.ok == false or loaded.length == 0 { M.release(inventory); M.release(first); M.release(second); return 3 }
+    let bases = load_relative(&data[0..data_size], &"routes-bases.txt", &mutable inventory[ALLOWLIST_BYTES..ALLOWLIST_BYTES + 65536])
+    let pages = load_relative(&data[0..data_size], &"routes-pages.txt", &mutable inventory[ALLOWLIST_BYTES + 65536..ALLOWLIST_BYTES + 131072])
+    if bases.ok == false or bases.length == 0 or pages.ok == false or pages.length == 0 { M.release(inventory); M.release(first); M.release(second); return 3 }
+    if loaded.length < ALLOWLIST_BYTES { inventory[loaded.length] = 0 }
+    if bases.length < 65536 { inventory[ALLOWLIST_BYTES + bases.length] = 0 }
+    if pages.length < 65536 { inventory[ALLOWLIST_BYTES + 65536 + pages.length] = 0 }
+    let registry = load_relative(&data[0..data_size], &"repositories-registry.txt", &mutable inventory[ALLOWLIST_BYTES + 131072..inventory.len])
+    if registry.ok == false or registry.length == 0 { M.release(inventory); M.release(first); M.release(second); return 3 }
+    if registry.length < 65536 { inventory[ALLOWLIST_BYTES + 131072 + registry.length] = 0 }
+    let mutable reactor = R.listen_ipv4(R.ReactorAddress { first: 127, second: 0, third: 0, fourth: 1 }, UInt16(port))
+    if R.listener_error(&reactor) != 0 { R.close(reactor); M.release(inventory); M.release(first); M.release(second); return 4 }
+    F.write_all_error(&"Code Crawl Truss native HTTP service ready on loopback\n");
+    let mutable paths: [UInt8; 16384] = [0; 16384]
+    copy_at(&mutable paths, 0, &web[0..web_size]); copy_at(&mutable paths, 4096, &data[0..data_size]); copy_at(&mutable paths, 8192, &source[0..source_size + 1]);
+    let live_size = live_root(&mutable paths[12288..paths.len])
+    let lengths = ConfigLengths { web: web_size, data: data_size, source: source_size + 1, live: live_size }
+    let status = serve(&mutable reactor, &mutable first, &mutable second, &paths, lengths, &mutable inventory)
+    R.close(reactor); M.release(inventory); M.release(first); M.release(second); status
+}

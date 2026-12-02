@@ -1,0 +1,18 @@
+truss-proof-v1
+
+claim operation InlineBounds.advance {
+  subject ba5ea134152b3c20cd49c65557b89a7c5af2f28b0aa5483d1548ff38397db72f
+  root ae9f208922d2c339cc3841609ec5360b65c118df2292af039d6b6ec635e8df3a
+}
+
+claim operation InlineBounds.contains {
+  subject 9954e256548236b9eb4495c1e83cc26df54ae258ed6b6b22eaa0d4c326ed4fd4
+}
+
+witness affine ae9f208922d2c339cc3841609ec5360b65c118df2292af039d6b6ec635e8df3a for 06619c92723023067857dbae10da04f1e928b90a0de0fd6bda0eed47aac6a375 {
+  premise 0
+  premise 7
+  negated-goal
+  combine 1 * @0 + 1 * @1
+  combine 1 * @2 + 1 * @3
+}

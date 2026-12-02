@@ -1,0 +1,19 @@
+function load_file(path: &Slice<UInt8>, limit: UnsignedWord) -> Result<ByteRegion, ManifestError>
+    imports F = Files, M = Memory effects { host_io, read(path) } {
+    let file = F.open_read(path)
+    if F.open_error(&file) != 0 { F.close(file); return Error(IoFailure) }
+    let length = match F.regular_length(&file) {
+        Regular(size) => size,
+        LengthUnavailable => { F.close(file); return Error(IoFailure) },
+    }
+    if length > limit { F.close(file); return Error(InvalidInput) }
+    let mutable bytes = M.reserve(length)
+    if bytes.len != length { M.release(bytes); F.close(file); return Error(MemoryExhausted) }
+    let complete = match F.read_all(&file, &mutable bytes) {
+        Complete(count) => count == length,
+        Limit => false,
+        ReadFailed(_) => false,
+    }
+    let closed = F.close(file)
+    if complete and closed { Success(bytes) } else { M.release(bytes); Error(InconsistentTree) }
+}

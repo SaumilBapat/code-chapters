@@ -1,0 +1,5 @@
+function main() -> UInt8 {
+    let end = line_end(&"one\ntwo", 0)
+    proof { assert end > 7 }
+    0
+}

@@ -1,0 +1,32 @@
+name: Portable build and checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build pinned native toolchain and product
+        run: python3 tools/build.py
+      - name: Install locked browser dependencies
+        run: npm --prefix web ci --ignore-scripts
+      - name: Build browser
+        run: npm --prefix web run build
+      - name: Check native, API, book and publication contracts
+        run: python3 tools/check.py
+      - name: Bootstrap a public source atlas
+        run: python3 tools/init.py --repository octocat/Spoon-Knife
+      - name: Run assembled local reader and guest API
+        run: python3 tools/smoke.py
